@@ -22,7 +22,35 @@ EDITOR_SPANS_JS = ("(function(){var out=[];document.querySelectorAll('*').forEac
                    "out.push([s.dataset.group,c.color,c.fontWeight]);});}});return out;})()")
 REVIEWER_SPANS_JS = ("(function(){var out=[];document.querySelectorAll('.ColorCoding').forEach(function(s){"
                      "var c=getComputedStyle(s);out.push([s.dataset.group,c.color,c.fontWeight]);});return out;})()")
-FIELDS_READY_JS = ("(function(){var n=0;document.querySelectorAll('*').forEach(function(e){if(e.shadowRoot){"
+# Smart case in the editor script itself: colorizeWords on detached elements, the same cases tests/test_colorize.py
+# runs through the Python matcher. Each run gives "text>group" for every coloured word.
+SMART_CASE_JS = """(function(){
+    function run(entries, text) {
+        var box = document.createElement('div');
+        box.textContent = text;
+        colorizeWords(box, buildWordMap(entries));
+        return Array.from(box.querySelectorAll('.ColorCoding')).map(function(s){ return s.textContent + '>' + s.dataset.group; });
+    }
+    return [
+        run([{word: 'from', group: 'SQL'}], 'from From FROM fRoM'),
+        run([{word: 'FROM', group: 'SQL'}], 'from From FROM fRoM'),
+        run([{word: 'us', group: 'Words'}, {word: 'US', group: 'Country'}], 'us US Us'),
+        run([{word: 'US', group: 'Country'}, {word: 'us', group: 'Words'}], 'US us'),
+        run([{word: 'South Europe', group: 'Places'}, {word: 'europe', group: 'Loose'}], 'South Europe SOUTH EUROPE'),
+        run([{word: 'new york', group: 'Places'}, {word: 'York', group: 'Other'}], 'NEW YORK York york'),
+        run([{word: 'from', group: 'SQL'}], 'FROMAGE (FROM)'),
+    ];
+})()"""
+SMART_CASE_EXPECTED = [
+    ["from>SQL", "From>SQL", "FROM>SQL", "fRoM>SQL"],
+    ["FROM>SQL"],
+    ["us>Words", "US>Country", "Us>Words"],
+    ["US>Country", "us>Words"],
+    ["South Europe>Places", "EUROPE>Loose"],
+    ["NEW YORK>Places", "York>Other"],
+    ["FROM>SQL"],
+]
+FIELDS_READY_JS =("(function(){var n=0;document.querySelectorAll('*').forEach(function(e){if(e.shadowRoot){"
                    "var ed=e.shadowRoot.querySelector('anki-editable');if(ed)n++;}});return n>=2;})()")
 
 
@@ -143,7 +171,9 @@ def scenario():
         note["Front"] = text
         add_dialog.set_note(note, deck_id)
 
-    sample = "Ada Lovelace used Paris and async in 1843; asynchronous stays plain."
+    # Smart case: the demo's "async" ignores case (ASYNC is coloured), its "Paris" is exact (paris, PARIS are not).
+    sample = ("Ada Lovelace used Paris and async in 1843; asynchronous stays plain. "
+              "ASYNC is coloured too, but paris and PARIS are not.")
     cc.write_settings({"autoColorAllFields": True, "autoColorDecks": []})
     load(sample, demo)
     yield kit.js_until(web, FIELDS_READY_JS, "the editor fields to render", 20000)
@@ -154,6 +184,13 @@ def scenario():
     yield spans
     editor_html = fields.value[0].removesuffix("<br>")  # the editor ends a field with a <br> of its own
     check("editor: field HTML equals the Python output", editor_html == paint(sample), fields.value)
+    check("editor: smart case on real notes (ASYNC coloured; paris and PARIS not)",
+          ">ASYNC</span>" in editor_html and ">paris</span>" not in editor_html and ">PARIS</span>" not in editor_html
+          and ">Paris</span>" in editor_html, editor_html)
+    smart = kit.js_value(web, SMART_CASE_JS, "the editor script to colour the smart-case samples")
+    yield smart
+    check("editor script: smart case (from any case, FROM exact, us/US apart, fallback, boundaries)",
+          smart.value == SMART_CASE_EXPECTED, smart.value)
     check("editor: no inline style in the field", "style=" not in editor_html)
     got = {(group, color) for group, color, _weight in spans.value}
     check("editor: spans render in their group's colour", bool(got) and all(color == rgb[group] for group, color in got), spans.value)

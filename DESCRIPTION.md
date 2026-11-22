@@ -7,6 +7,7 @@ Colours words in your notes **automatically, by group**. Put "Paris" and "Kyoto"
 ## Features
 
 - **Groups with a colour and a bold flag.** Words belong to a group; the group decides how they look.
+- **Smart-case matching, as in vim.** A word in lowercase (`from`) is coloured in any case (`From`, `FROM`); a word with an uppercase letter (`FROM`, `Paris`) only in exactly that case. So `from` and `FROM` can be separate entries, even in different groups. A word you assign from the editor is stored as you selected it; to make a capitalised entry ignore case, store it in lowercase.
 - **Group manager** (*Tools → 🎨 Color Coding 🌈 → Manage Groups…*): create, recolour, rename and delete groups.
 - **Assign from the editor:** select text, then right-click → *🎨 Set color group*, or press `Meta+Shift+G` for a keyboard-first group picker (Meta is the Control key on macOS and the Windows key on Windows/Linux).
 - **Colours every field** of the note, not just the focused one, and again whenever a note is loaded. The **C** button (`Meta+Shift+H`) forces a re-colour.

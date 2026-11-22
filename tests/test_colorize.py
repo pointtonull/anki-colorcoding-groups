@@ -46,8 +46,13 @@ class ColorizeTests(unittest.TestCase):
     def test_no_colour_is_stored_in_the_note(self):
         self.assertNotIn("style", paint("Paris and Ada Lovelace"))
 
-    def test_case_insensitive_and_keeps_the_written_case(self):
-        self.assertEqual(paint("PARIS"), span("PARIS", "Places"))
+    def test_lowercase_entries_ignore_case_and_keep_the_written_case(self):
+        self.assertEqual(paint("ASYNC"), span("ASYNC", "Code"))
+        self.assertEqual(paint("Async"), span("Async", "Code"))
+        self.assertEqual(paint("un CAFÉ."), "un " + span("CAFÉ", "Places") + ".")
+
+    def test_entries_with_an_uppercase_letter_match_only_that_case(self):
+        self.assertEqual(paint("paris PARIS Paris"), "paris PARIS " + span("Paris", "Places"))
 
     def test_longest_term_wins(self):
         self.assertEqual(paint("south-east Europe"), span("south-east Europe", "Places"))
@@ -99,8 +104,15 @@ class ColorizeTests(unittest.TestCase):
 
     def test_a_repeated_word_takes_its_last_group(self):
         config = {"groups": {"A": {"color": "red"}, "B": {"color": "blue"}},
-                  "entries": [{"word": "x", "group": "A"}, {"word": "X", "group": "B"}]}
+                  "entries": [{"word": "x", "group": "A"}, {"word": "x", "group": "B"}]}
         self.assertEqual(colorize.colorize_html("x", colorize.make_matcher(config)), span("x", "B"))
+
+    def test_words_differing_only_in_case_are_separate_entries(self):
+        config = {"groups": {"A": {"color": "red"}, "B": {"color": "blue"}},
+                  "entries": [{"word": "x", "group": "A"}, {"word": "X", "group": "B"}]}
+        paint_xs = lambda text: colorize.colorize_html(text, colorize.make_matcher(config))  # noqa: E731
+        self.assertEqual(paint_xs("x"), span("x", "A"))
+        self.assertEqual(paint_xs("X"), span("X", "B"))
 
     # --- re-running -------------------------------------------------------------------------------------------
 
@@ -146,6 +158,62 @@ class ColorizeTests(unittest.TestCase):
     def test_empty_and_plain_inputs(self):
         self.assertEqual(paint(""), "")
         self.assertEqual(paint("nothing to see"), "nothing to see")
+
+
+class SmartCaseTests(unittest.TestCase):
+    """Like vim's 'smartcase': an entry with an uppercase letter is exact, an all-lowercase one ignores case."""
+
+    @staticmethod
+    def painter(*entries):
+        groups = {name: {"color": "#112233"} for name in {group for _, group in entries}}
+        matcher = colorize.make_matcher({"groups": groups, "entries": [{"word": w, "group": g} for w, g in entries]})
+        return lambda source: colorize.colorize_html(source, matcher)
+
+    def test_the_rule(self):
+        self.assertFalse(colorize.is_case_sensitive("from"))
+        self.assertFalse(colorize.is_case_sensitive("c++ 1843 ->"))
+        self.assertTrue(colorize.is_case_sensitive("FROM"))
+        self.assertTrue(colorize.is_case_sensitive("From"))
+        self.assertTrue(colorize.is_case_sensitive("south-east Europe"))
+
+    def test_from_ignores_case_and_FROM_does_not(self):
+        loose = self.painter(("from", "SQL"))
+        for text in ("from", "From", "FROM", "fRoM"):
+            self.assertEqual(loose(text), span(text, "SQL"), text)
+        exact = self.painter(("FROM", "SQL"))
+        self.assertEqual(exact("FROM"), span("FROM", "SQL"))
+        self.assertEqual(exact("from From fRoM"), "from From fRoM")
+
+    def test_both_can_coexist_and_the_exact_one_wins_where_it_matches(self):
+        paint_both = self.painter(("us", "Words"), ("US", "Country"))
+        self.assertEqual(paint_both("us"), span("us", "Words"))
+        self.assertEqual(paint_both("US"), span("US", "Country"))
+        self.assertEqual(paint_both("Us"), span("Us", "Words"))  # no exact "Us" entry: the any-case "us" applies
+        self.assertEqual(paint_both("US us"), span("US", "Country") + " " + span("us", "Words"))
+        # the order the entries are listed in does not matter
+        paint_reversed = self.painter(("US", "Country"), ("us", "Words"))
+        self.assertEqual(paint_reversed("US"), span("US", "Country"))
+        self.assertEqual(paint_reversed("us"), span("us", "Words"))
+
+    def test_an_exact_phrase_that_does_not_match_falls_back_to_its_any_case_part(self):
+        paint_phrase = self.painter(("South Europe", "Places"), ("europe", "Loose"))
+        self.assertEqual(paint_phrase("South Europe"), span("South Europe", "Places"))
+        self.assertEqual(paint_phrase("SOUTH EUROPE"), "SOUTH " + span("EUROPE", "Loose"))
+
+    def test_the_longest_term_still_wins_across_kinds(self):
+        paint_mixed = self.painter(("new york", "Places"), ("York", "Other"))
+        self.assertEqual(paint_mixed("NEW YORK"), span("NEW YORK", "Places"))
+        self.assertEqual(paint_mixed("York"), span("York", "Other"))
+        self.assertEqual(paint_mixed("york"), "york")
+
+    def test_case_and_the_word_boundaries_work_together(self):
+        paint_from = self.painter(("from", "SQL"))
+        self.assertEqual(paint_from("FROMAGE"), "FROMAGE")
+        self.assertEqual(paint_from("(FROM)"), "(" + span("FROM", "SQL") + ")")
+
+    def test_the_cloze_markup_stays_protected_in_any_case(self):
+        paint_cloze = self.painter(("from", "SQL"))
+        self.assertEqual(paint_cloze("{{c1::FROM::hint}}"), "{{c1::" + span("FROM", "SQL") + "::hint}}")
 
 
 class DeckScopeTests(unittest.TestCase):

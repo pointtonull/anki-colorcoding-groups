@@ -132,8 +132,10 @@ def assign_word_to_group(word, group, color=None, bold=None):
     an existing group its style is only changed when color/bold are explicitly
     provided (so re-tagging a word doesn't clobber the group's look).
 
-    Matching is case-insensitive: an existing entry for the same word is
-    updated in place instead of creating a duplicate.
+    An existing entry for exactly the same word is updated in place instead of
+    creating a duplicate. Words are compared as written: matching is smart-case
+    (see colorize.is_case_sensitive), so "from" (any case) and "FROM" (only that
+    case) are different entries.
     """
     config = read_config()
     existing = config["groups"].get(group)
@@ -144,10 +146,9 @@ def assign_word_to_group(word, group, color=None, bold=None):
             existing["color"] = color
         if bold is not None:
             existing["bold"] = bool(bold)
-    word_lower = word.lower()
     found = False
     for entry in config["entries"]:
-        if entry.get("word", "").lower() == word_lower:
+        if entry.get("word", "") == word:
             entry["group"] = group
             found = True
     if not found:

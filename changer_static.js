@@ -4,9 +4,14 @@
 console.log("Starting static changer");
 var word_data;
 
+// Words are keyed as written, so "us" and "US" stay two entries (see isCaseSensitive).
+function buildWordMap(data) {
+    return new Map(data.map(item => [item.word, item]));
+}
+
 function initializeWithData(data, css) {
     word_data = data;
-    let wordMap = new Map(word_data.map(item => [item.word.toLowerCase(), item]));
+    let wordMap = buildWordMap(word_data);
     installStyle(editableElement.shadowRoot, css || '');
     colorizeWords(editableElement.shadowRoot.querySelector('anki-editable'), wordMap);
     placeCaretAtEnd(editableElement.shadowRoot.querySelector('anki-editable'));
@@ -44,7 +49,7 @@ function installStyle(root, css) {
 // Fields render asynchronously, so retry briefly until they appear.
 function initializeAllFields(data, css) {
     word_data = data;
-    let wordMap = new Map(word_data.map(item => [item.word.toLowerCase(), item]));
+    let wordMap = buildWordMap(word_data);
 
     let attempts = 0;
     function run() {
@@ -69,6 +74,25 @@ var editableElement = document.activeElement;
 
 function escapeRegExp(string) {
     return string.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+// Smart case, as in vim: a term with an uppercase letter ("FROM", "Paris") matches only that exact case; an
+// all-lowercase one ("from") matches in any case. colorize.py (is_case_sensitive) applies the same rule.
+// (A function declaration, not a const: this file is evaluated again on every run and a const would throw.)
+function isCaseSensitive(term) {
+    return term !== term.toLowerCase();
+}
+
+// `term` as a pattern that ignores case: "from" -> "[fF][rR][oO][mM]". One 'i' flag would cover the exact-case
+// terms too, and inline modifiers ("(?i:...)") are missing from older webviews, so each letter becomes a class.
+// A letter whose upper case is not a single character (ß -> SS) stays literal.
+function anyCase(term) {
+    return Array.from(term).map(ch => {
+        const upper = ch.toUpperCase();
+        return ch.length === 1 && upper.length === 1 && upper !== ch
+            ? '[' + ch + upper + ']'
+            : escapeRegExp(ch);
+    }).join('');
 }
 
 // Function to retrieve all text nodes within an element
@@ -106,7 +130,7 @@ function colorizeWords(editableElement, wordMap) {
 
     // Build one regex from every configured term. Sorting longest-first means a
     // phrase like "south-east Europe" wins over its component words ("east",
-    // "Europe").
+    // "Europe"). At equal length an exact-case term comes first ("US" before "us").
     //
     // Boundaries are decided per term rather than wrapping everything in \b,
     // because \b only marks a boundary next to a word character. Terms common in
@@ -116,7 +140,7 @@ function colorizeWords(editableElement, wordMap) {
     // a side ending in punctuation gets no guard (punctuation is self-delimiting).
     const rawTerms = Array.from(wordMap.keys())
         .filter(term => term.length > 0)
-        .sort((a, b) => b.length - a.length);
+        .sort((a, b) => b.length - a.length || isCaseSensitive(b) - isCaseSensitive(a));
 
     if (rawTerms.length === 0) {
         return;
@@ -126,10 +150,10 @@ function colorizeWords(editableElement, wordMap) {
     const alternatives = rawTerms.map(term => {
         const lead = isWordChar(term[0]) ? '(?<!\\w)' : '';
         const trail = isWordChar(term[term.length - 1]) ? '(?!\\w)' : '';
-        return lead + escapeRegExp(term) + trail;
+        return lead + (isCaseSensitive(term) ? escapeRegExp(term) : anyCase(term)) + trail;
     });
 
-    const pattern = new RegExp('(' + alternatives.join('|') + ')', 'gi');
+    const pattern = new RegExp('(' + alternatives.join('|') + ')', 'g');
 
     const textNodes = getAllTextNodes(editableElement);
     textNodes.forEach(node => {
@@ -145,16 +169,21 @@ function colorizeWords(editableElement, wordMap) {
 
         pattern.lastIndex = 0;
         while ((match = pattern.exec(text)) !== null) {
-            matched = true;
             const matchedText = match[0];
             const start = match.index;
+
+            // the exact-case entry if there is one, else the any-case (all-lowercase) one
+            const matched_item = wordMap.get(matchedText) || wordMap.get(matchedText.toLowerCase());
+            if (!matched_item) {
+                continue;  // not a term after all (an exotic case mapping): leave the text as it is
+            }
+            matched = true;
 
             // text before this match stays as plain text
             if (start > lastIndex) {
                 fragment.appendChild(document.createTextNode(text.slice(lastIndex, start)));
             }
 
-            const matched_item = wordMap.get(matchedText.toLowerCase());
             let span = document.createElement('span');
             span.textContent = matchedText;
             span.className = 'ColorCoding';

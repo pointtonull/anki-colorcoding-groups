@@ -103,19 +103,26 @@ _PROTECTED = r"""
 """
 
 
+def is_case_sensitive(word):
+    """Smart case, as in vim: a word with an uppercase letter ("FROM", "Paris") matches only that exact case; an
+    all-lowercase one ("from") matches in any case. changer_static.js applies the same rule."""
+    return word != word.lower()
+
+
 class Matcher:
     """The words to colour, compiled once: use `colorize_html(text, matcher)` for each field."""
 
     def __init__(self, config):
         groups = config.get("groups", {})
-        self.group_of = {}
+        self.group_of = {}  # keyed by the word as written, so "us" and "US" stay two entries
         for entry in config.get("entries", []):
             word, group = entry.get("word", ""), entry.get("group", "")
             group_value = groups.get(group)
             color = group_value.get("color") if isinstance(group_value, dict) else group_value
             if word and _css_color(color):
-                self.group_of[word.lower()] = group  # a repeated word: the later entry wins, as in the editor
-        terms = sorted(self.group_of, key=len, reverse=True)  # "south-east Europe" beats "Europe"
+                self.group_of[word] = group  # a repeated word: the later entry wins, as in the editor
+        # "south-east Europe" beats "Europe"; at equal length an exact-case term beats an any-case one ("US" vs "us")
+        terms = sorted(self.group_of, key=lambda term: (-len(term), not is_case_sensitive(term)))
         if not terms:
             self.pattern = None
             return
@@ -125,9 +132,17 @@ class Matcher:
         for term in terms:
             lead = f"(?<![{_WORD}])" if re.match(f"[{_WORD}]", term[0]) else ""
             trail = f"(?![{_WORD}])" if re.match(f"[{_WORD}]", term[-1]) else ""
-            alternatives.append(lead + re.escape(term) + trail)
+            body = re.escape(term)
+            if is_case_sensitive(term):
+                body = f"(?-i:{body})"  # the pattern is re.I as a whole (the protected markup needs that)
+            alternatives.append(lead + body + trail)
         self.pattern = re.compile(f"(?P<skip>{_PROTECTED})|(?P<hit>{'|'.join(alternatives)})", re.I | re.X | re.S)
         # re.X ignores whitespace and '#' inside the pattern, so re.escape'd terms stay literal: escape() covers both
+
+    def group_for(self, text):
+        """The group of the term that matched `text`: the exact-case entry if there is one, else the any-case one."""
+        group = self.group_of.get(text)
+        return group if group is not None else self.group_of[text.lower()]
 
 
 def make_matcher(config):
@@ -164,7 +179,7 @@ def _wrap(raw, matcher):
         if match.lastgroup != "hit" or match.end() == match.start():
             continue
         raw_start, raw_end = starts[match.start()], ends[match.end() - 1]
-        group = matcher.group_of[match.group().lower()]
+        group = matcher.group_for(match.group())
         out.append(raw[last_raw:raw_start])
         out.append(f'<span class="{SPAN_CLASS}" data-name="{html.escape(match.group())}" '
                    f'data-group="{html.escape(group)}">{raw[raw_start:raw_end]}</span>')

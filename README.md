@@ -34,6 +34,10 @@ re-colours; **G** opens the group picker.*
 ## What it adds
 
 - **Groups with a colour and a bold flag.** Words belong to a group; the group decides how they look.
+- **Smart-case matching, as in vim.** A word in lowercase (`from`) is coloured in any case (`From`, `FROM`); a word with
+  an uppercase letter (`FROM`, `Paris`) only in exactly that case. So `from` and `FROM` can be separate entries, even in
+  different groups. A word you assign from the editor is stored as you selected it; to make a capitalised entry ignore
+  case, store it in lowercase.
 - **Group manager** (Tools → 🎨 Color Coding 🌈 → *Manage Groups…*): create, recolour, rename, delete groups.
 - **Assign from the editor.** Select text and either right-click → *🎨 Set color group*, or press
   `Meta+Shift+G` (the physical **Control** key on macOS) for a keyboard-first group picker.
