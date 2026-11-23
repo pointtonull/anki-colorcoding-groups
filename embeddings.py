@@ -1,11 +1,14 @@
-"""Text embeddings from any OpenAI-compatible `/embeddings` endpoint, used to suggest group colours (see palette.py).
+"""Text embeddings from any OpenAI-compatible `/embeddings` endpoint, used to suggest group colours (see palette.py) and
+to recommend how to reorganise the groups (see regroup.py).
 
 Anki-free and standard library only. One client covers OpenAI and Ollama (which serves the same API under
 `http://localhost:11434/v1`), plus anything else that speaks it (LM Studio, llama.cpp, vLLM, Azure/OpenRouter-style
 gateways...).
 
-Nothing here runs on its own: embeddings are requested only when the user asks for colour suggestions, and what is
-sent is exactly `group_texts()`: each group's name and a few of its words.
+Nothing here runs on its own: embeddings are requested only when the user asks. What is sent is exactly
+`group_texts()` for colour suggestions (each group's name and a few of its words) and exactly `entry_texts()` for
+reorganising (every distinct word of the vocabulary, nothing else: no group names, no notes). The user is told which
+before anything leaves the computer.
 """
 import ipaddress
 import json
@@ -19,6 +22,11 @@ BATCH_SIZE = 128  # texts per request (OpenAI accepts up to 2048)
 MAX_WORDS_PER_GROUP = 8  # sample words sent per group, besides its name
 MAX_WORD_CHARS = 40
 TIMEOUT_S = 60
+# Reorganising embeds every word (hundreds of short texts). A large local model can take most of a minute for 128 of
+# them, so those requests are small and may wait longer; the OpenAI endpoint is fast either way.
+WORD_BATCH_SIZE = 32
+WORD_TIMEOUT_S = 120
+MAX_ENTRY_CHARS = 120  # a phrase ("fold in the egg whites") is kept whole, a pasted paragraph is not
 
 PROVIDERS = {
     "openai": {"label": "OpenAI", "baseUrl": "https://api.openai.com/v1", "model": "text-embedding-3-small"},
@@ -131,8 +139,10 @@ def _post(url, payload, api_key, timeout, opener):
         raise EmbeddingError(f"{host} sent a response that could not be read ({error}).") from None
 
 
-def request_embeddings(texts, base_url, model, api_key="", timeout=TIMEOUT_S, opener=None):
-    """One embedding vector per text, in order. `opener` replaces urllib's `urlopen` (for tests)."""
+def request_embeddings(texts, base_url, model, api_key="", timeout=TIMEOUT_S, opener=None, batch_size=BATCH_SIZE,
+                       progress=None):
+    """One embedding vector per text, in order, asked for `batch_size` texts at a time. `progress(done, total)` is
+    called after each batch (from the calling thread). `opener` replaces urllib's `urlopen` (for tests)."""
     if not texts:
         return []
     if not model:
@@ -148,8 +158,9 @@ def request_embeddings(texts, base_url, model, api_key="", timeout=TIMEOUT_S, op
         return urllib.request.urlopen(request, timeout=timeout, context=context)
 
     vectors = []
-    for start in range(0, len(texts), BATCH_SIZE):
-        batch = texts[start:start + BATCH_SIZE]
+    batch_size = max(1, int(batch_size))
+    for start in range(0, len(texts), batch_size):
+        batch = texts[start:start + batch_size]
         body = _post(url, {"model": model, "input": batch}, api_key, timeout, open_url)
         try:
             data = [item for _, item in sorted(enumerate(body["data"]), key=lambda pair: pair[1].get("index", pair[0]))]
@@ -159,6 +170,8 @@ def request_embeddings(texts, base_url, model, api_key="", timeout=TIMEOUT_S, op
         if len(embeddings) != len(batch) or len({len(e) for e in embeddings}) != 1:
             raise EmbeddingError(f"{host_of(url)} returned {len(embeddings)} embeddings for {len(batch)} texts.")
         vectors.extend(embeddings)
+        if progress is not None:
+            progress(len(vectors), len(texts))
     return vectors
 
 
@@ -173,3 +186,22 @@ def group_texts(groups, entries, max_words=MAX_WORDS_PER_GROUP):
             words[group].append(word[:MAX_WORD_CHARS])
     ordered = sorted(groups, key=lambda name: (name.lower(), name))
     return [(name, f"{name}: {', '.join(words[name])}" if words[name] else name) for name in ordered]
+
+
+def entry_texts(entries, max_chars=MAX_ENTRY_CHARS):
+    """(texts, index): the distinct words to embed, in the order they first appear, and for each entry the position
+    of its word in `texts` (None for an entry without one). This is all that reorganising sends: the words alone, so
+    that each is judged by its meaning and not by the name of the group it sits in. Runs of whitespace count as one
+    space (a phrase is the same phrase however the note wrapped it); "Cat" and "cat" stay two texts, as the colouring
+    treats them as two words."""
+    texts, positions, index = [], {}, []
+    for entry in entries:
+        word = " ".join(str(entry.get("word") or "").split())[:max_chars].strip()
+        if not word:
+            index.append(None)
+            continue
+        if word not in positions:
+            positions[word] = len(texts)
+            texts.append(word)
+        index.append(positions[word])
+    return texts, index

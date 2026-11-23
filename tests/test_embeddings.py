@@ -98,6 +98,26 @@ class RequestTests(unittest.TestCase):
         self.assertEqual([len(r.body["input"]) for r in received], [128, 128, 44])
         self.assertEqual(vectors, [vector_for(t) for t in texts])
 
+    def test_the_batch_size_can_be_chosen(self):
+        texts = [f"word {i}" for i in range(70)]
+        with serve(openai_reply) as (base, received):
+            vectors = embeddings.request_embeddings(texts, base, "m", batch_size=embeddings.WORD_BATCH_SIZE)
+        self.assertEqual([len(r.body["input"]) for r in received], [32, 32, 6])
+        self.assertEqual(vectors, [vector_for(t) for t in texts])
+
+    def test_a_silly_batch_size_still_works(self):
+        with serve(openai_reply) as (base, received):
+            vectors = embeddings.request_embeddings(["a", "b", "c"], base, "m", batch_size=0)
+        self.assertEqual([len(r.body["input"]) for r in received], [1, 1, 1])
+        self.assertEqual(len(vectors), 3)
+
+    def test_progress_is_reported_after_every_batch(self):
+        seen = []
+        with serve(openai_reply) as (base, _):
+            embeddings.request_embeddings([f"w{i}" for i in range(7)], base, "m", batch_size=3,
+                                          progress=lambda done, total: seen.append((done, total)))
+        self.assertEqual(seen, [(3, 7), (6, 7), (7, 7)])
+
     def test_no_texts_no_request(self):
         self.assertEqual(embeddings.request_embeddings([], "http://127.0.0.1:1/v1", "m"), [])
 
@@ -250,6 +270,42 @@ class GroupTextTests(unittest.TestCase):
         reversed_groups = dict(reversed(list(self.GROUPS.items())))
         self.assertEqual(embeddings.group_texts(self.GROUPS, self.ENTRIES),
                          embeddings.group_texts(reversed_groups, self.ENTRIES))
+
+
+class EntryTextTests(unittest.TestCase):
+    def entries(self, *words):
+        return [{"word": word, "group": "G"} for word in words]
+
+    def test_each_distinct_word_once_in_order_and_an_index_per_entry(self):
+        texts, index = embeddings.entry_texts(self.entries("London", "Lisbon", "London", "Oslo"))
+        self.assertEqual(texts, ["London", "Lisbon", "Oslo"])
+        self.assertEqual(index, [0, 1, 0, 2])
+
+    def test_whitespace_is_squashed_and_blank_words_have_no_text(self):
+        texts, index = embeddings.entry_texts(self.entries("output\n  token", "output token", "  ", "", " "))
+        self.assertEqual(texts, ["output token"])
+        self.assertEqual(index, [0, 0, None, None, None])
+
+    def test_missing_or_odd_words(self):
+        texts, index = embeddings.entry_texts([{"group": "G"}, {"word": None}, {"word": 42}])
+        self.assertEqual((texts, index), (["42"], [None, None, 0]))
+
+    def test_words_that_differ_only_in_case_stay_apart(self):
+        texts, index = embeddings.entry_texts(self.entries("Cat", "cat"))
+        self.assertEqual((texts, index), (["Cat", "cat"], [0, 1]))
+
+    def test_only_the_word_is_sent_never_the_group(self):
+        texts, _ = embeddings.entry_texts([{"word": "London", "group": "Secret cities"}])
+        self.assertEqual(texts, ["London"])
+
+    def test_a_pasted_paragraph_is_cut_but_a_phrase_is_not(self):
+        phrase = "fold in the egg whites"
+        texts, _ = embeddings.entry_texts(self.entries(phrase, "w" * 500))
+        self.assertEqual(texts[0], phrase)
+        self.assertEqual(texts[1], "w" * embeddings.MAX_ENTRY_CHARS)
+
+    def test_no_entries(self):
+        self.assertEqual(embeddings.entry_texts([]), ([], []))
 
 
 if __name__ == "__main__":
