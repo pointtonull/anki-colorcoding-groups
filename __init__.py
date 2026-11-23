@@ -135,8 +135,10 @@ def assign_word_to_group(word, group, color=None, bold=None):
     An existing entry for exactly the same word is updated in place instead of
     creating a duplicate. Words are compared as written: matching is smart-case
     (see colorize.is_case_sensitive), so "from" (any case) and "FROM" (only that
-    case) are different entries.
+    case) are different entries. Runs of whitespace count as one space ("output\\n  token" is "output token"),
+    which is also how the word is stored.
     """
+    word = colorize.squash_space(word.strip())
     config = read_config()
     existing = config["groups"].get(group)
     if existing is None:
@@ -148,7 +150,7 @@ def assign_word_to_group(word, group, color=None, bold=None):
             existing["bold"] = bool(bold)
     found = False
     for entry in config["entries"]:
-        if entry.get("word", "") == word:
+        if colorize.squash_space(entry.get("word", "")) == word:
             entry["group"] = group
             found = True
     if not found:

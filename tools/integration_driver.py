@@ -73,6 +73,22 @@ PHRASE_EXPECTED = [
     [],
     [],
 ]
+# Focus the first field and select a word in it, the way a person does before "Set color group". Gives the selection.
+SELECT_WORD_JS = """(function(word){
+    var found = null;
+    document.querySelectorAll('*').forEach(function(e){ if (!found && e.shadowRoot) {
+        var ed = e.shadowRoot.querySelector('anki-editable'); if (ed) found = ed; } });
+    found.focus();
+    var walker = document.createTreeWalker(found, NodeFilter.SHOW_TEXT), node;
+    while ((node = walker.nextNode())) {
+        var at = node.textContent.indexOf(word);
+        if (at >= 0) {
+            window.getSelection().setBaseAndExtent(node, at, node, at + word.length);
+            return window.getSelection().toString();
+        }
+    }
+    return null;
+})("%s")"""
 FIELDS_READY_JS =("(function(){var n=0;document.querySelectorAll('*').forEach(function(e){if(e.shadowRoot){"
                    "var ed=e.shadowRoot.querySelector('anki-editable');if(ed)n++;}});return n>=2;})()")
 
@@ -240,6 +256,13 @@ def scenario():
                        "the subdeck note to be auto-coloured (its parent deck is in the scope)", 15000)
     check("scope: a subdeck of a chosen deck is auto-coloured", True)  # the wait above is the check: it times out otherwise
     load("", demo)  # a blank note, so closing the window does not ask "Discard current input?"
+    # ...once the editor really shows it and has handed over whatever the previous note still had in flight (a late
+    # update from that note would refill the blank one, and the prompt would flake)
+    yield kit.js_until(web, "(function(){var o=%s;return o.length>0&&o.every(function(h){return h.replace(/<br>/g,'')==='';});})()"
+                       % FIELDS_JS, "the Add window to show the blank note")
+    blank_saved = []
+    add_dialog.editor.call_after_note_saved(lambda: blank_saved.append(True))
+    yield kit.wait(lambda: blank_saved, "the Add window's editor to hand over the blank note")
     add_dialog.close()
 
     stub = types.SimpleNamespace(card=col.get_note(n2).cards()[0], note=col.get_note(n2), parentWindow=None)
@@ -279,6 +302,86 @@ def scenario():
     yield spans
     places = [color for group, color, _weight in spans.value if group == "Places"]
     check("reviewer: the new colour shows without touching a note", bool(places) and set(places) == {"rgb(17, 34, 51)"}, spans.value)
+
+    # --- editor: what the editor shows is what gets saved -----------------------------------------------------
+    # The checks above read the editor's DOM. This one reads the note itself, after nothing but a click: colouring
+    # changes the DOM from script, and Anki only saves what its own field mirror noticed.
+    kit.step("editor: colours reach the saved note")
+    cc.write_settings({"autoColorAllFields": False})
+    cloze_text = ("<ul>\n  <li>The {{c1::Paris}} phase, {{c2::all the async Ada::which Paris}} and "
+                  "{{c3::the first Ada\n  Lovelace}}.</li>\n</ul>")  # a phrase split by a newline + indent, as in a real note
+    cloze_note = col.new_note(col.models.by_name("Cloze"))
+    cloze_note["Text"] = cloze_text
+    col.add_note(cloze_note, demo)
+    plain_note = col.new_note(basic)
+    plain_note["Front"], plain_note["Back"] = "Ada Lovelace used the Zephyrine engine", ""
+    col.add_note(plain_note, demo)
+    browser = dialogs.open("Browser", mw)
+    yield kit.wait(lambda: kit.exposed(browser), "the Browser to appear on screen")
+
+    def open_note(nid):
+        browser.search_for(f"nid:{nid}")
+        return kit.wait(lambda: browser.editor.note is not None and browser.editor.note.id == nid,
+                        "the note to load in the Browser's editor")
+
+    def flush_editor():
+        """Save what the editor holds, as closing the window or switching notes does; the note is then in the database."""
+        done = []
+        browser.editor.call_after_note_saved(lambda: done.append(True))
+        yield kit.wait(lambda: done, "the editor to save the note")
+        yield 1000  # the update itself runs in the background
+
+    yield open_note(cloze_note.id)
+    web = browser.editor.web
+    yield kit.js_until(web, FIELDS_READY_JS, "the cloze note's fields to render", 20000)
+    cc.performConversion(browser.editor)
+    shown = kit.js_until(web, "(function(){var o=%s;return o[0].indexOf('ColorCoding')>=0?o:null;})()" % FIELDS_JS,
+                         "the cloze note to be coloured in the editor")
+    yield shown
+    yield from flush_editor()
+    stored = col.get_note(cloze_note.id)["Text"]
+    check("saved: a cloze note coloured with the button is stored as the editor shows it",
+          stored == shown.value[0].removesuffix("<br>"), stored)
+    check("saved: a phrase split by a newline is coloured, and named with plain spaces",
+          'data-name="Ada Lovelace"' in stored and ">Ada\n  Lovelace</span>" in stored, stored)
+    check("saved: the cloze markup survived", "{{c1::<span" in stored and "{{c3::the first <span" in stored, stored)
+
+    yield open_note(plain_note.id)
+    yield kit.js_until(web, "(function(){var o=%s;return o.length>0&&o[0].indexOf('Zephyrine')>=0;})()" % FIELDS_JS,
+                       "the plain note to show in the editor")
+    chosen = kit.js_value(web, SELECT_WORD_JS % "Zephyrine", "a word to be selected in a focused field")
+    yield chosen
+    check("saved: the test selected the word it meant to", chosen.value == "Zephyrine", chosen.value)
+    cc.assign_selection_to_group(browser.editor, "Places")  # "Set color group": assigns the word, recolours every field
+    shown = kit.js_until(web, "(function(){var o=%s;return o[0].indexOf('Zephyrine</span>')>=0?o:null;})()" % FIELDS_JS,
+                         "the selected word to be coloured in the editor")
+    yield shown
+    yield from flush_editor()
+    stored = col.get_note(plain_note.id)["Front"]
+    check("saved: colouring a selected word in a focused field is stored as the editor shows it",
+          stored == shown.value[0].removesuffix("<br>") and ">Zephyrine</span>" in stored, stored)
+
+    # Auto-colouring on load: nothing is clicked, so the note is saved only by leaving it, as a person does.
+    cc.write_settings({"autoColorAllFields": True})
+    auto = []
+    for text in ("Paris and async", "Ada\n  Lovelace in Paris", "async Paris"):
+        note = col.new_note(basic)
+        note["Front"], note["Back"] = text, "Paris back"
+        col.add_note(note, demo)
+        auto.append(note.id)
+    yield open_note(auto[0])
+    yield kit.js_until(web, "(function(){var o=%s;return o.length>1&&o[0].indexOf('ColorCoding')>=0;})()" % FIELDS_JS,
+                       "the note to be coloured on load")
+    yield 800
+    yield open_note(auto[1])  # leave it by selecting another note, with no click and no explicit save
+    yield open_note(auto[2])  # and leave that one at once, while its colouring may still be on the way
+    yield open_note(auto[0])
+    yield 1500
+    for nid, label in zip(auto, ("after a pause", "left at once", "left at once, after another")):
+        stored = col.get_note(nid)["Front"]
+        check(f"saved: a note coloured on load is stored ({label})", "ColorCoding" in stored, stored)
+    cc.write_settings({"autoColorAllFields": False})
+    browser.close()
 
     # --- colour suggestions: the dialog, the OpenAI-compatible request, the privacy gate, failures --------------
     kit.step("colour suggestions")
