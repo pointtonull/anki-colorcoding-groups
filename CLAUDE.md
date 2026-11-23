@@ -22,11 +22,20 @@ from Marc Schubert's AnkiWeb "ColorCoding" (no upstream licence — see `NOTICE`
   presets, `group_texts` (exactly what gets sent). Never sends a key over plain http to a remote host; the key is not in
   any error message. Unit-tested against a real localhost HTTP server. The dialog using both is `SuggestColorsDialog`
   (`__init__.py`), opened from the group manager; the service lives under `colorSuggestions` in `settings.json`.
+- `regroup.py` — Anki-free "Reorganize groups" recommendations on unit vectors: move/assign (simplified silhouette), merge
+  (centroid distance over the vocabulary's own yardstick), split (spherical 2-means), each with a level 0/1/2
+  (clear/likely/borderline) and `describe()` for the dialog text. Scale-free on purpose: no threshold depends on the
+  model or the vocabulary size. Property to keep (tested): `analyse(level)` == `analyse(LENIENT)` filtered to
+  `r.level <= level`, so the dialog analyses once and filters. `apply()` applies any subset (moves → splits → merges).
+  Stdlib only; imports `palette` for new-group colours. `embeddings.entry_texts` is what gets sent (the distinct words
+  only, in batches of `WORD_BATCH_SIZE`), the dialog is `ReorganizeGroupsDialog` (`__init__.py`, shares the service
+  settings with Suggest Colors through `_EmbeddingServiceMixin`). Thresholds were calibrated on one model
+  (qwen3-embedding-8b) and an invented vocabulary: re-check them before trusting another model's numbers.
 - `changer_static.js` — runs in the editor webview; colours text nodes in every field and injects the stylesheet there.
 - `manifest.json` — add-on identity (`package: colorcoding_groups`, distinct from upstream).
 - `user_files/` — runtime data. `config.example.json` is the only tracked file besides `.gitkeep`; it is also the
   demo vocabulary of the screenshots and of the sandbox checks.
-- `tests/` — unit tests (`colorize`, `palette`, `embeddings`, the release script): `python3 -m unittest discover -s tests`.
+- `tests/` — unit tests (`colorize`, `palette`, `embeddings`, `regroup`, the release script): `python3 -m unittest discover -s tests`.
 - `justfile` — the [just](https://github.com/casey/just) task runner (`brew install just`; plain `just` lists the recipes). It
   only names and chains the commands below, with no logic of its own, so every command also works without just. Add a
   recipe when you add a script; keep the logic in the script.
@@ -37,7 +46,7 @@ from Marc Schubert's AnkiWeb "ColorCoding" (no upstream licence — see `NOTICE`
   fails fast and clean), `release_ankiweb.py` (the release script, see *Releasing to AnkiWeb*; unit-tested in
   `tests/test_release_ankiweb.py` against a fake FoxMCP). `DESCRIPTION.md` is the listing's description.
   `docs/`, `tools/`, `tests/`, `DESCRIPTION.md`, `justfile` and this file are `export-ignore`d: the AnkiWeb package is
-  `__init__.py`, `colorize.py`, `palette.py`, `embeddings.py`, `changer_static.js`, `manifest.json`, icon, README,
+  `__init__.py`, `colorize.py`, `palette.py`, `embeddings.py`, `regroup.py`, `changer_static.js`, `manifest.json`, icon, README,
   LICENSE, NOTICE, `user_files/`.
 
 ## Testing

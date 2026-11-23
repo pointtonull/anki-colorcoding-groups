@@ -502,6 +502,13 @@ class DescribeTests(unittest.TestCase):
         self.assertEqual(why, "“Paris”, “Rome”, “Oslo” and 2 more resemble each other and not the 6 words that stay "
                               "in Mixed.")
 
+    def test_a_split_that_quotes_every_word_does_not_count_zero_more(self):
+        r = regroup.Recommendation("split", 1, 1.2, (1, 2, 3), "Mixed", "", "Mixed 2",
+                                   evidence={"central": [1, 2, 3], "stays": 4})
+        what, why = regroup.describe(r, self.WORDS)
+        self.assertEqual(what, "Split 3 words off Mixed into a new group")
+        self.assertEqual(why, "“Paris”, “Rome”, “Oslo” resemble each other and not the 4 words that stay in Mixed.")
+
     def test_missing_evidence_still_reads(self):
         for kind in ("move", "assign", "merge", "split"):
             r = regroup.Recommendation(kind, 0, 0.1, (0,), "A", "B")

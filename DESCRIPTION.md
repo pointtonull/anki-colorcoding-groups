@@ -15,6 +15,7 @@ Colours words in your notes **automatically, by group**. Put "Paris" and "Kyoto"
 - **Colour a whole deck at once.** Deck list → gear → *🎨 Color Coding: color this deck's notes* (subdecks included), or select notes in the Browser → *Notes → 🎨 Color Coding: color the words in selected notes*. One undo step (*Edit → Undo*) takes it back.
 - **Choose which decks colour automatically** (*Tools → 🎨 Color Coding 🌈 → Font Settings*).
 - **Suggested colours:** groups with a similar meaning get similar colours (see below).
+- **Reorganize groups:** recommends words to move to a better group, words with no group to place, groups to join and groups to split (see below).
 - Same markup as the original (`<span class="ColorCoding" …>`), so existing notes keep working. Old config formats are upgraded automatically.
 
 Requires an Anki build with PyQt6 (23.10 or newer). Developed and used on Anki 26.05.
@@ -35,13 +36,23 @@ It needs an embedding service that speaks the OpenAI `/v1/embeddings` API:
 
 Privacy: only when you press *Suggest*, and only to the address shown in the dialog, the add-on sends the group names and up to 8 words of each group. For a service that is not on your own computer it first shows exactly what it will send and asks. Your notes are never sent. The key is kept in plain text in the add-on's `user_files/settings.json`, readable by your user only.
 
+## Reorganizing groups
+
+After some use it is hard to tell whether you have followed one grouping criterion. *Manage Groups… → Reorganize…* compares your words by meaning and recommends: a **move** of a word to the group it reads like better, a **placement** of a word that has no group yet, a **join** of two groups that are closer together than yours usually are, and a **split** of a group that holds two different things (you name the new group). Each recommendation says why and how sure it is, and *Show* switches between clear cases, likely ones (the default) and borderline ones without asking the service again.
+
+<img src="https://raw.githubusercontent.com/pointtonull/anki-colorcoding-groups/main/docs/screenshots/reorganize-groups.png" width="800" alt="The Reorganize Groups dialog: service settings and a table with a join, a split, a move and a placement, each with the reason and a confidence">
+
+Untick what you disagree with and press *Apply*: the changes land in the group manager and nothing is stored until you save there. Notes that are already coloured keep their old groups until you colour them again (the add-on reminds you; the Browser and the deck gear menu do it in one step, and *Edit → Undo* reverts it). It uses the same embedding service as *Suggest Colors…*.
+
+Privacy: only when you press *Analyse*, and only to the address shown in the dialog, the add-on sends **your words** (each distinct word once), with no group names and no notes. For a service that is not on your own computer it first says how many words it will send and asks.
+
 ## Screenshots
 
 **Select a word, right-click, *Set color group*:**
 
 <img src="https://raw.githubusercontent.com/pointtonull/anki-colorcoding-groups/main/docs/screenshots/context-menu.png" width="800" alt="Right-click menu with a Set color group submenu listing the groups">
 
-**The group picker** (keyboard only) and **the group manager** (colour and bold per group, and *Suggest Colors…*):
+**The group picker** (keyboard only) and **the group manager** (colour and bold per group, and *Suggest Colors…* and *Reorganize…*):
 
 <img src="https://raw.githubusercontent.com/pointtonull/anki-colorcoding-groups/main/docs/screenshots/group-picker.png" width="320" alt="Group picker dialog"> <img src="https://raw.githubusercontent.com/pointtonull/anki-colorcoding-groups/main/docs/screenshots/group-manager.png" width="480" alt="Group manager dialog">
 

@@ -3,7 +3,9 @@
 It runs inside the throwaway Anki (a thread of the driver), on 127.0.0.1 with a random port, so the checks and the
 screenshots need no real service, no key and no network. The "meaning" is invented: each demo group name has a
 fixed position in a small space (cities near countries, drugs near diseases...), anything else gets a stable
-pseudo-random position.
+pseudo-random position. The Reorganize checks send single words instead: `reorganize_world()` is a small untidy
+vocabulary (a word filed in the wrong group, an ungrouped one, a group that mixes two things) and every word in it
+sits near the topic it means.
 
     server = FakeEmbeddings()
     base_url = server.start()      # "http://127.0.0.1:<port>/v1"

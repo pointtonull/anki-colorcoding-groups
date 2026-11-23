@@ -390,9 +390,9 @@ def describe(recommendation, words, limit=3):
         return f"Join {r.source} into {r.target}", why + "."
     if r.kind == "split":
         what = f"Split {len(r.items)} words off {r.source} into a new group"
-        why = (f"{quoted(e.get('central', r.items))} and {max(len(r.items) - limit, 0)} more resemble each other and "
-               f"not the {e.get('stays', '?')} words that stay in {r.source}.")
-        return what, why
+        more = len(r.items) - limit
+        listed = quoted(e.get("central", r.items)) + (f" and {more} more" if more > 0 else "")
+        return what, f"{listed} resemble each other and not the {e.get('stays', '?')} words that stay in {r.source}."
     return r.kind, ""
 
 

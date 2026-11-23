@@ -52,6 +52,8 @@ re-colours; **G** opens the group picker.*
   when a note opens in the editor and lets you limit it to some decks (and their subdecks).
 - **Suggested colours.** *Manage Groups… → Suggest Colors…* gives groups with a similar meaning similar colours, using
   an embedding model from OpenAI, Ollama or any compatible service ([how](#suggested-colours)).
+- **Reorganize groups.** *Manage Groups… → Reorganize…* looks for words that sit better in another group, words with no
+  group yet, groups that could be joined and groups that hold two different things ([how](#reorganizing-groups)).
 - **Config migration:** the flat `[{"word", "group", "color"}]` list of the original and groups stored as bare
   colour strings are upgraded automatically.
 
@@ -91,6 +93,49 @@ and up to 8 of each group's words. For a service that is not on your own compute
 about to send and asks. Your notes are never sent. The service and the key are remembered in
 `user_files/settings.json` (plain text, readable by your user only, never committed); an API key is never sent over
 plain `http` to a remote host.
+
+## Reorganizing groups
+
+After some use it is hard to tell whether you have followed one grouping criterion. *Manage Groups… → Reorganize…*
+compares your words by meaning and recommends four kinds of change:
+
+- **Move** a word to the group it reads like better ("migraine" is filed under Cities but resembles the Medicine words).
+- **Put** a word that has no group yet into the group it fits.
+- **Join** two groups that are closer together than your groups usually are.
+- **Split** a group that holds two different things into two: the smaller part moves to a new group, whose name you can
+  edit in the table.
+
+<img src="docs/screenshots/reorganize-groups.png" width="800" alt="The Reorganize Groups dialog: the service settings and a table with a join, a split, a move and a placement, each with the reason and a confidence">
+
+Every recommendation says why (“Reads like “flu”, “fever”, “cough” in Medicine more than like “London”, “Lima” in
+Cities”) and how sure it is. *Show* picks how much you see: *Clear cases only*, *Likely (recommended)* or *Include
+borderline*; changing it never asks the service again and keeps your ticks and renames. Untick what you disagree
+with and press *Apply*: the changes land in the group manager, and nothing is stored until you press *Save* there (Cancel
+throws them away). Any subset of the recommendations can be applied: a word whose recommendation you untick stays put.
+
+**How it works.** Every distinct word is turned into an embedding (see above). Then, with measures that do not depend on
+the model or the vocabulary:
+
+- A word is **moved** when it sits closer to another group's words than to its own, judged by how much closer (a
+  silhouette score); a word with no group is **placed** the same way. Groups of fewer than 3 words are not judged.
+- Two groups are **joined** when their centres are much closer than the usual distance between neighbouring groups in
+  *your* vocabulary (the median of the nearest-neighbour distances), so it needs at least 5 groups of 2+ words to know
+  what "usual" is.
+- A group of 6 to 300 words is **split** when 2-means clustering finds two parts of at least 3 words that are far apart
+  and barely overlap.
+
+The levels are nested: whatever you see at *Clear cases only* is also there at *Likely*, with the same wording. Joins
+and splits are judged on the groups as they would be once the words recommended to leave them had left, so a group is
+not asked to split because of a word that is already being moved out.
+
+**What is sent, and when.** Only when you press *Analyse*, and only to the address shown in the dialog: **the words
+themselves** (all of them, once each, in batches of 32), with no group names and no notes. For a service that is not on
+your own computer the add-on first says how many words it is about to send, and asks. The same service settings as
+*Suggest Colors* are used and remembered.
+
+**After applying.** Notes that are already coloured keep their old groups until you colour them again (the add-on
+reminds you after *Save*): in the Browser, select the notes and use *Notes → Color Coding: color the words in selected
+notes*, or colour a whole deck from its gear menu. *Edit → Undo* reverts such a run.
 
 ## How the colours are stored
 
@@ -145,10 +190,11 @@ longer exists, are not coloured.
 
 - Unit tests (no Anki needed): `python3 -m unittest discover -s tests`. The word matching, stylesheet and `@import`
   handling live in `colorize.py`; the colour suggestion maths (travelling-salesman tour, proportional hues, OKLCH) in
-  `palette.py`; the OpenAI-compatible client in `embeddings.py` (tested against a real HTTP server on localhost). None
-  of them imports anything from Anki.
+  `palette.py`; the OpenAI-compatible client in `embeddings.py` (tested against a real HTTP server on localhost); the
+  move/join/split recommendations in `regroup.py`. None of them imports anything from Anki.
 - Checks in a real Anki: `python3 tools/check_in_anki.py` runs the add-on in a throwaway profile (editor, bulk colouring
-  and undo, deck scope, what the reviewer renders, the colour suggestion dialog against a fake embeddings server).
+  and undo, deck scope, what the reviewer renders, the colour suggestion and reorganize dialogs against a fake
+  embeddings server).
   `--addon-folder 267803161` repeats it the way AnkiWeb installs it. `COLORCODING_CHECK_TLS=1` also checks that Anki's
   own Python can reach `api.openai.com` over https (it sends nothing but a dummy word, without a key).
 - Releasing (maintainer): `DESCRIPTION.md` is the AnkiWeb listing's text; `python3 tools/release_ankiweb.py` checks, packages
