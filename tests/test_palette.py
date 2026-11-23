@@ -224,5 +224,42 @@ class ColourTests(unittest.TestCase):
         self.assertEqual(palette.suggest_colors([]), [])
 
 
+class UnusedColourTests(unittest.TestCase):
+    def test_hex_to_oklch_undoes_oklch_to_hex(self):
+        for hue in range(0, 360, 15):
+            colour = palette.oklch_to_hex(0.7, 0.12, hue)
+            lightness, chroma, found = palette.hex_to_oklch(colour)
+            self.assertAlmostEqual(lightness, 0.7, delta=0.01, msg=colour)
+            self.assertAlmostEqual(chroma, 0.12, delta=0.01, msg=colour)
+            self.assertLess(hue_distance(found, hue), 1.5, colour)
+
+    def test_a_grey_has_no_chroma(self):
+        self.assertLess(palette.hex_to_oklch("#808080")[1], 0.001)
+
+    def test_the_new_colour_lands_in_the_widest_gap(self):
+        red, green = palette.oklch_to_hex(0.78, 0.14, 25), palette.oklch_to_hex(0.78, 0.14, 150)
+        found = palette.hex_to_oklch(palette.unused_color([red, green]))[2]
+        # the gap from 150 round to 25 is the wide one (235 degrees): its middle is at 267
+        self.assertLess(hue_distance(found, 267.5), 3)
+
+    def test_it_is_far_from_every_existing_colour(self):
+        existing = [palette.oklch_to_hex(0.78, 0.14, hue) for hue in (10, 60, 70, 200, 215)]
+        found = palette.hex_to_oklch(palette.unused_color(existing))[2]
+        self.assertGreater(min(hue_distance(found, palette.hex_to_oklch(c)[2]) for c in existing), 40)
+
+    def test_with_nothing_to_avoid_it_still_answers(self):
+        self.assertRegex(palette.unused_color([]), r"^#[0-9a-f]{6}$")
+        self.assertRegex(palette.unused_color(["#808080", "not a colour", None]), r"^#[0-9a-f]{6}$")
+
+    def test_one_existing_colour_gets_the_opposite_hue(self):
+        existing = palette.oklch_to_hex(0.78, 0.14, 40)
+        found = palette.hex_to_oklch(palette.unused_color([existing]))[2]
+        self.assertLess(hue_distance(found, 220), 3)
+
+    def test_the_lightness_asked_for_is_kept(self):
+        lightness = palette.hex_to_oklch(palette.unused_color(["#ff0000"], lightness=0.55))[0]
+        self.assertAlmostEqual(lightness, 0.55, delta=0.01)
+
+
 if __name__ == "__main__":
     unittest.main()

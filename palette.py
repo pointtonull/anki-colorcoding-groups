@@ -241,6 +241,41 @@ def oklch_to_hex(lightness, chroma, hue):
     return "#" + "".join(f"{round(gamma(c) * 255):02x}" for c in rgb)
 
 
+def hex_to_oklch(color):
+    """(lightness, chroma, hue in degrees) of '#rrggbb'. The inverse of `oklch_to_hex` for colours inside sRGB."""
+    def linear(channel):
+        c = int(channel, 16) / 255
+        return c / 12.92 if c <= 0.04045 else ((c + 0.055) / 1.055) ** 2.4
+
+    r, g, b = (linear(color[i:i + 2]) for i in (1, 3, 5))
+    l_ = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b) ** (1 / 3)
+    m_ = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b) ** (1 / 3)
+    s_ = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b) ** (1 / 3)
+    lightness = 0.2104542553 * l_ + 0.7936177850 * m_ - 0.0040720468 * s_
+    a = 1.9779984951 * l_ - 2.4285922050 * m_ + 0.4505937099 * s_
+    c = 0.0259040371 * l_ + 0.7827717662 * m_ - 0.8086757660 * s_
+    return lightness, math.hypot(a, c), math.degrees(math.atan2(c, a)) % 360.0
+
+
+def unused_color(existing, lightness=LIGHTNESS_DARK, chroma=CHROMA):
+    """A '#rrggbb' for a new group: the middle of the widest gap in the colour wheel left by the `existing` colours
+    (greys and unreadable values are ignored), so it is as far as possible from all of them."""
+    hues = []
+    for color in existing:
+        try:
+            _, c, hue = hex_to_oklch(color)
+        except (ValueError, TypeError, IndexError):
+            continue
+        if c > 0.02:
+            hues.append(hue)
+    hues.sort()
+    if not hues:
+        return oklch_to_hex(lightness, chroma, START_HUE)
+    gaps = [((hues[(k + 1) % len(hues)] - hues[k]) % 360.0 or 360.0, hues[k]) for k in range(len(hues))]
+    widest, start = max(gaps)
+    return oklch_to_hex(lightness, chroma, (start + widest / 2) % 360.0)
+
+
 def suggest_palette(vectors, lightness=LIGHTNESS_DARK, chroma=CHROMA, floor_deg=DEFAULT_FLOOR_DEG):
     """(order, colours): a '#rrggbb' colour for each embedding (same order as `vectors`), such that groups that are
     close in meaning get close hues, and `order`, the indexes in colour-wheel order (neighbours are alike).
