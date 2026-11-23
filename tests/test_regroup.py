@@ -424,5 +424,107 @@ class UniqueNameTests(unittest.TestCase):
         self.assertTrue(re.match(r"^New group", regroup.unique_name(None, set())))
 
 
+def identity(r):
+    """What makes two recommendations the same suggestion: a merge is the pair, whichever way round it joins."""
+    if r.kind == "merge":
+        return ("merge", tuple(sorted((r.source, r.target))))
+    return (r.kind, r.source, r.target, tuple(sorted(r.items)))
+
+
+class LevelConsistencyTests(unittest.TestCase):
+    """The dialog analyses once, at the most lenient level, and filters by `level`: what it shows at "likely" must be
+    what analysing at "likely" says, or the sensitivity setting would change the answers and not just their number."""
+
+    def assertConsistent(self, labels, vectors):
+        everything = regroup.analyse(labels, vectors, regroup.LENIENT)
+        for level in range(regroup.LENIENT):
+            wanted = sorted(identity(r) for r in everything if r.level <= level)
+            self.assertEqual(sorted(identity(r) for r in regroup.analyse(labels, vectors, level)), wanted,
+                             f"at level {level}")
+
+    def test_a_demo_world_where_a_borderline_move_would_hide_a_split(self):
+        # "horse" is a borderline move out of Mixed (a mixed group has no centre); taking it out at that level used to
+        # leave Mixed with parts of 4 and 2 words, and so no split at any level.
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "tools"))
+        try:
+            import fake_embeddings
+        finally:
+            sys.path.pop(0)
+        groups, entries = fake_embeddings.reorganize_world()
+        labels = [entry["group"] if entry["group"] in groups else "" for entry in entries]
+        vectors = [fake_embeddings.vector_for(entry["word"]) for entry in entries]
+        found = regroup.analyse(labels, vectors, regroup.LENIENT)
+        splits = of_kind(found, "split")
+        self.assertEqual([(r.source, sorted(entries[i]["word"] for i in r.items)) for r in splits],
+                         [("Mixed", ["cat", "dog", "horse"])])
+        self.assertLessEqual(splits[0].level, 1)
+        self.assertConsistent(labels, vectors)
+
+    def test_the_levels_agree_on_random_untidy_worlds(self):
+        for seed in range(6):
+            rng = random.Random(seed)
+            labels, vectors = world({**CLEAN, "Both": [5] * 5 + [6] * 6, "Twin": [0] * 6}, seed)
+            for item in rng.sample(range(len(labels)), 6):  # misfile a few words
+                labels[item] = rng.choice(sorted(set(labels)))
+            labels += [""] * 3
+            vectors += [point(rng.randrange(DIM), rng) for _ in range(3)]
+            self.assertConsistent(labels, vectors)
+
+
+class DescribeTests(unittest.TestCase):
+    WORDS = ["migraine", "Paris", "Rome", "Oslo", "fever", "cough", "flu", "rash"]
+
+    def test_a_move_names_the_word_the_groups_and_the_neighbours(self):
+        r = regroup.Recommendation("move", 0, 0.5, (0,), "Cities", "Health",
+                                   evidence={"near_target": [4, 5, 6], "near_source": [1, 2]})
+        what, why = regroup.describe(r, self.WORDS)
+        self.assertEqual(what, "Move “migraine” from Cities to Health")
+        self.assertEqual(why, "Reads like “fever”, “cough”, “flu” in Health more than like “Paris”, “Rome” in Cities.")
+
+    def test_a_placement_has_no_source(self):
+        r = regroup.Recommendation("assign", 1, 0.5, (0,), "", "Health", evidence={"near_target": [4], "near_source": []})
+        what, why = regroup.describe(r, self.WORDS)
+        self.assertEqual(what, "Put “migraine” in Health")
+        self.assertEqual(why, "Reads like “fever” in Health.")
+
+    def test_a_merge_gives_the_ratio_and_examples(self):
+        r = regroup.Recommendation("merge", 1, -0.5, (), "Towns", "Cities", evidence={"ratio": 0.5, "examples": [1, 2]})
+        what, why = regroup.describe(r, self.WORDS)
+        self.assertEqual(what, "Join Towns into Cities")
+        self.assertIn("50%", why)
+        self.assertIn("“Paris”, “Rome” from Towns would sit well in Cities", why)
+
+    def test_a_split_counts_the_words_that_leave_and_stay(self):
+        r = regroup.Recommendation("split", 1, 1.2, (0, 1, 2, 3, 4), "Mixed", "", "Mixed 2",
+                                   evidence={"central": [1, 2, 3], "stays": 6})
+        what, why = regroup.describe(r, self.WORDS)
+        self.assertEqual(what, "Split 5 words off Mixed into a new group")
+        self.assertEqual(why, "“Paris”, “Rome”, “Oslo” and 2 more resemble each other and not the 6 words that stay "
+                              "in Mixed.")
+
+    def test_missing_evidence_still_reads(self):
+        for kind in ("move", "assign", "merge", "split"):
+            r = regroup.Recommendation(kind, 0, 0.1, (0,), "A", "B")
+            what, why = regroup.describe(r, self.WORDS)
+            self.assertTrue(what and isinstance(why, str))
+
+    def test_every_recommendation_of_a_real_analysis_can_be_described(self):
+        rng = random.Random(3)
+        labels, vectors = [], []
+        for name, axis in (("Alpha", 0), ("Beta", 1), ("Gamma", 2), ("Delta", 3), ("Epsilon", 4)):
+            for _ in range(8):
+                labels.append(name)
+                vectors.append(point(axis, rng))
+        labels[0] = "Beta"  # a word of Alpha filed under Beta
+        labels += [""]
+        vectors += [point(2, rng)]
+        words = [f"w{i}" for i in range(len(labels))]
+        found = regroup.analyse(labels, vectors)
+        self.assertTrue(found)
+        for r in found:
+            what, why = regroup.describe(r, words)
+            self.assertTrue(what and why)
+
+
 if __name__ == "__main__":
     unittest.main()

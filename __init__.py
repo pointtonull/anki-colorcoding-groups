@@ -12,7 +12,9 @@ import json
 import sys
 import traceback
 
-from . import colorize, embeddings, palette
+from dataclasses import replace
+
+from . import colorize, embeddings, palette, regroup
 
 from PyQt6.QtWidgets import (QApplication, QWidget, QPushButton, QMainWindow, QTextEdit,
                              QTableWidget, QTableWidgetItem, QVBoxLayout, QHBoxLayout,
@@ -695,6 +697,37 @@ def compute_color_suggestions(texts, provider, lightness):
     return [(texts[i][0], colours[i]) for i in order]
 
 
+def _report_progress(done, total):
+    """Show how far the embedding requests are, from the background thread. Never lets a display glitch stop them."""
+    try:
+        mw.taskman.run_on_main(lambda: mw.progress.update(label=f"Embedding the words… {done} of {total}",
+                                                          value=done, max=total))
+    except Exception:
+        pass
+
+
+def compute_reorganization(entries, labels, provider):
+    """Every recommendation (at the most lenient level; the dialog filters) for `entries`, whose groups are `labels`
+    ("" for none). Network and maths, no Qt: it runs in a background thread. Only the words are sent."""
+    texts, index = embeddings.entry_texts(entries)
+    vectors = embeddings.request_embeddings(texts, provider["baseUrl"], provider["model"], provider["apiKey"],
+                                            timeout=embeddings.WORD_TIMEOUT_S, batch_size=embeddings.WORD_BATCH_SIZE,
+                                            progress=_report_progress)
+    return regroup.analyse(labels, [vectors[i] if i is not None else None for i in index], regroup.LENIENT)
+
+
+def _check_cell(table, row):
+    """A centred checkbox in column 0 of `row` (ticked); returns it."""
+    check = QCheckBox()
+    check.setChecked(True)
+    holder = QWidget()
+    holder_layout = QHBoxLayout(holder)
+    holder_layout.setContentsMargins(8, 0, 8, 0)
+    holder_layout.addWidget(check)
+    table.setCellWidget(row, 0, holder)
+    return check
+
+
 def _swatch_item(color):
     item = QTableWidgetItem(color or "–")
     if color:
@@ -705,33 +738,19 @@ def _swatch_item(color):
     return item
 
 
-class SuggestColorsDialog(QDialog):
-    """Suggest a colour for every group so that groups with a similar meaning get similar colours (see palette.py).
+class _EmbeddingServiceMixin:
+    """The embedding-service form shared by the dialogs that ask one (Suggest Colors, Reorganize): which service, its
+    address, model and key, what each request would send (`_sends_text`, the dialog's own) and the checks before a
+    request. The service is remembered in settings.json under SUGGESTIONS_KEY, so both dialogs share one setup.
 
-    The meaning is measured by an embedding model from each group's name and a few of its words, asked of an
-    OpenAI-compatible service (OpenAI, Ollama, ...) only when "Suggest" is pressed. The dialog works on the groups it
-    is given and changes nothing itself: `get_colors()` returns {group: '#rrggbb'} for the rows left ticked."""
+    A dialog calls `_add_service_form(layout)` while building its layout, then needs `statusLabel` (a QLabel) and
+    `_set_busy(bool)`, and must stop reacting once `_closed` is set."""
 
-    def __init__(self, groups, entries, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle("Suggest Colors")
-        self.resize(540, 600)
-        self.groups = groups
-        self.texts = embeddings.group_texts(groups, entries)
-        self.suggested = []  # [(group, '#rrggbb')] in colour-wheel order
-        self.checks = {}
+    def _add_service_form(self, layout):
         self._closed = False
         self._edits = {}  # what was typed for each service, so switching back and forth loses nothing
-
         stored = embeddings.normalize_provider_settings(read_settings().get(SUGGESTIONS_KEY))
         self._current = stored["provider"]
-
-        layout = QVBoxLayout()
-        intro = QLabel("Groups with a similar meaning get similar colours. An embedding model measures the meaning "
-                       "from each group's name and a few of its words, which are sent to the service below only "
-                       "when you press Suggest.")
-        intro.setWordWrap(True)
-        layout.addWidget(intro)
 
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)  # room for a whole URL
@@ -756,6 +775,107 @@ class SuggestColorsDialog(QDialog):
         self.privacyLabel.setWordWrap(True)
         layout.addWidget(self.privacyLabel)
         self._update_privacy()
+
+    def _sends_text(self, host):
+        """The sentence telling what pressing the button sends to `host` (a remote one)."""
+        raise NotImplementedError
+
+    def _set_busy(self, busy):
+        raise NotImplementedError
+
+    def _fields(self):
+        return {"baseUrl": self.addressEdit.text().strip(), "model": self.modelEdit.text().strip(),
+                "apiKey": self.keyEdit.text().strip()}
+
+    def _load_fields(self, settings):
+        self.addressEdit.setText(settings["baseUrl"])
+        self.modelEdit.setText(settings["model"])
+        self.keyEdit.setText(settings["apiKey"])
+        self.keyEdit.setPlaceholderText({"openai": "sk-… (or set OPENAI_API_KEY)",
+                                         "ollama": "not needed"}.get(self._current, "only if the service needs one"))
+
+    def _switch_provider(self, index):
+        self._edits[self._current] = self._fields()
+        self._current = self.providerCombo.itemData(index)
+        typed = self._edits.get(self._current, {})  # empty fields fall back to the new service's preset
+        self._load_fields(embeddings.normalize_provider_settings({"provider": self._current, **typed}))
+        self._update_privacy()
+
+    def provider_settings(self):
+        """What a request uses: the fields as typed, an empty OpenAI key read from OPENAI_API_KEY."""
+        return embeddings.normalize_provider_settings({"provider": self._current, **self._fields()}, os.environ)
+
+    def _update_privacy(self, *_):
+        address = self.addressEdit.text()
+        host = embeddings.host_of(address)
+        if not host:
+            text = "Enter the address of an OpenAI-compatible service."
+        elif embeddings.sends_off_this_computer(address):
+            text = self._sends_text(host)
+        else:
+            text = f"Everything stays on this computer ({host})."
+        self.privacyLabel.setText(text)
+
+    def _status(self, text, error=False):
+        self.statusLabel.setStyleSheet("color: #d9534f;" if error else "")
+        self.statusLabel.setText(text)
+
+    def _save_service(self):
+        settings = read_settings()
+        settings[SUGGESTIONS_KEY] = {"provider": self._current, **self._fields()}  # the typed key, never the env one
+        write_settings(settings)
+
+    def _checked_provider(self):
+        """The provider settings once the address and model are usable; otherwise says what is wrong and gives None."""
+        provider = self.provider_settings()
+        try:
+            embeddings.endpoint_url(provider["baseUrl"])
+        except embeddings.EmbeddingError as error:
+            self._status(str(error), error=True)
+            return None
+        if not provider["model"]:
+            self._status("Enter the name of an embedding model.", error=True)
+            return None
+        return provider
+
+    def _on_failed(self, error):
+        if self._closed:
+            return
+        self._set_busy(False)
+        if isinstance(error, embeddings.EmbeddingError):
+            self._status(str(error), error=True)
+        else:  # a bug, not the user's doing: keep the details in the console
+            traceback.print_exception(type(error), error, error.__traceback__)
+            self._status(f"Unexpected error: {error!r}", error=True)
+
+    def done(self, result):
+        self._closed = True
+        super().done(result)
+
+
+class SuggestColorsDialog(_EmbeddingServiceMixin, QDialog):
+    """Suggest a colour for every group so that groups with a similar meaning get similar colours (see palette.py).
+
+    The meaning is measured by an embedding model from each group's name and a few of its words, asked of an
+    OpenAI-compatible service (OpenAI, Ollama, ...) only when "Suggest" is pressed. The dialog works on the groups it
+    is given and changes nothing itself: `get_colors()` returns {group: '#rrggbb'} for the rows left ticked."""
+
+    def __init__(self, groups, entries, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Suggest Colors")
+        self.resize(540, 600)
+        self.groups = groups
+        self.texts = embeddings.group_texts(groups, entries)
+        self.suggested = []  # [(group, '#rrggbb')] in colour-wheel order
+        self.checks = {}
+
+        layout = QVBoxLayout()
+        intro = QLabel("Groups with a similar meaning get similar colours. An embedding model measures the meaning "
+                       "from each group's name and a few of its words, which are sent to the service below only "
+                       "when you press Suggest.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self._add_service_form(layout)
 
         self.btnSuggest = QPushButton("Suggest")
         self.btnSuggest.clicked.connect(self.suggest)
@@ -787,50 +907,12 @@ class SuggestColorsDialog(QDialog):
 
         self.setLayout(layout)
 
-    # --- the service ---------------------------------------------------------------------------------------------
+    def _sends_text(self, host):
+        return (f"Pressing Suggest sends {len(self.texts)} group names and up to {embeddings.MAX_WORDS_PER_GROUP} "
+                f"of their words each to {host}.")
 
-    def _fields(self):
-        return {"baseUrl": self.addressEdit.text().strip(), "model": self.modelEdit.text().strip(),
-                "apiKey": self.keyEdit.text().strip()}
-
-    def _load_fields(self, settings):
-        self.addressEdit.setText(settings["baseUrl"])
-        self.modelEdit.setText(settings["model"])
-        self.keyEdit.setText(settings["apiKey"])
-        self.keyEdit.setPlaceholderText({"openai": "sk-… (or set OPENAI_API_KEY)",
-                                         "ollama": "not needed"}.get(self._current, "only if the service needs one"))
-
-    def _switch_provider(self, index):
-        self._edits[self._current] = self._fields()
-        self._current = self.providerCombo.itemData(index)
-        typed = self._edits.get(self._current, {})  # empty fields fall back to the new service's preset
-        self._load_fields(embeddings.normalize_provider_settings({"provider": self._current, **typed}))
-        self._update_privacy()
-
-    def provider_settings(self):
-        """What a request uses: the fields as typed, an empty OpenAI key read from OPENAI_API_KEY."""
-        return embeddings.normalize_provider_settings({"provider": self._current, **self._fields()}, os.environ)
-
-    def _update_privacy(self, *_):
-        address = self.addressEdit.text()
-        host = embeddings.host_of(address)
-        if not host:
-            text = "Enter the address of an OpenAI-compatible service."
-        elif embeddings.sends_off_this_computer(address):
-            text = (f"Pressing Suggest sends {len(self.texts)} group names and up to {embeddings.MAX_WORDS_PER_GROUP} "
-                    f"of their words each to {host}.")
-        else:
-            text = f"Everything stays on this computer ({host})."
-        self.privacyLabel.setText(text)
-
-    def _status(self, text, error=False):
-        self.statusLabel.setStyleSheet("color: #d9534f;" if error else "")
-        self.statusLabel.setText(text)
-
-    def _save_service(self):
-        settings = read_settings()
-        settings[SUGGESTIONS_KEY] = {"provider": self._current, **self._fields()}  # the typed key, never the env one
-        write_settings(settings)
+    def _set_busy(self, busy):
+        self.btnSuggest.setEnabled(not busy)
 
     # --- asking --------------------------------------------------------------------------------------------------
 
@@ -838,14 +920,8 @@ class SuggestColorsDialog(QDialog):
         if len(self.texts) < 2:
             self._status("Add at least two groups first.", error=True)
             return
-        provider = self.provider_settings()
-        try:
-            embeddings.endpoint_url(provider["baseUrl"])
-        except embeddings.EmbeddingError as error:
-            self._status(str(error), error=True)
-            return
-        if not provider["model"]:
-            self._status("Enter the name of an embedding model.", error=True)
+        provider = self._checked_provider()
+        if provider is None:
             return
         if embeddings.sends_off_this_computer(provider["baseUrl"]):
             preview = "\n".join(text for _, text in self.texts[:6]) + ("\n…" if len(self.texts) > 6 else "")
@@ -853,39 +929,22 @@ class SuggestColorsDialog(QDialog):
                            f"\n\n{preview}", parent=self, title="Suggest Colors"):
                 return
         self._save_service()
-        self.btnSuggest.setEnabled(False)
+        self._set_busy(True)
         self._status("Asking the embedding service…")
         texts, lightness = self.texts, suggestion_lightness()
         QueryOp(parent=self, op=lambda _col: compute_color_suggestions(texts, provider, lightness),
                 success=self._on_suggested).failure(self._on_failed).with_progress(
             "Asking the embedding service…").run_in_background()
 
-    def _on_failed(self, error):
-        if self._closed:
-            return
-        self.btnSuggest.setEnabled(True)
-        if isinstance(error, embeddings.EmbeddingError):
-            self._status(str(error), error=True)
-        else:  # a bug, not the user's doing: keep the details in the console
-            traceback.print_exception(type(error), error, error.__traceback__)
-            self._status(f"Unexpected error: {error!r}", error=True)
-
     def _on_suggested(self, suggested):
         if self._closed:
             return
-        self.btnSuggest.setEnabled(True)
+        self._set_busy(False)
         self.suggested = suggested
         self.checks = {}
         self.table.setRowCount(len(suggested))
         for row, (name, color) in enumerate(suggested):
-            check = QCheckBox()
-            check.setChecked(True)
-            holder = QWidget()
-            holder_layout = QHBoxLayout(holder)
-            holder_layout.setContentsMargins(8, 0, 8, 0)
-            holder_layout.addWidget(check)
-            self.table.setCellWidget(row, 0, holder)
-            self.checks[name] = check
+            self.checks[name] = _check_cell(self.table, row)
             self.table.setItem(row, 1, QTableWidgetItem(name))
             self.table.setItem(row, 2, _swatch_item(group_color(self.groups, name)))
             self.table.setItem(row, 3, _swatch_item(color))
@@ -896,9 +955,188 @@ class SuggestColorsDialog(QDialog):
     def get_colors(self):
         return {name: color for name, color in self.suggested if self.checks[name].isChecked()}
 
-    def done(self, result):
-        self._closed = True
-        super().done(result)
+
+SENSITIVITIES = (("Clear cases only", 0), ("Likely (recommended)", 1), ("Include borderline", 2))  # (label, level)
+DEFAULT_SENSITIVITY = 1
+
+
+class ReorganizeGroupsDialog(_EmbeddingServiceMixin, QDialog):
+    """Recommend how to tidy the groups: words that sit better in another group, words with no group yet, groups
+    that could be joined, groups that hold two things (see regroup.py).
+
+    Every word is embedded (only the words are sent, and only when "Analyse" is pressed) and judged against the
+    user's own groups. The dialog changes nothing itself: `get_result()` returns (groups, entries, applied) for the
+    rows left ticked, as `regroup.apply` makes them, for the caller to keep or drop."""
+
+    def __init__(self, groups, entries, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Reorganize Groups")
+        self.resize(980, 660)
+        self.groups = groups
+        self.entries = entries
+        self.texts, _ = embeddings.entry_texts(entries)
+        self.labels = [entry.get("group") if entry.get("group") in groups else "" for entry in entries]
+        self.words = [" ".join(str(entry.get("word") or "").split())[:embeddings.MAX_WORD_CHARS] for entry in entries]
+        self.recommendations = []  # all of them, at the most lenient level
+        self.analysed = False
+        self._rows = []  # what the table shows: [(recommendation, QCheckBox, QLineEdit or None)]
+        self._remembered = {}  # id(recommendation) -> (ticked, name), kept when the sensitivity changes
+
+        layout = QVBoxLayout()
+        intro = QLabel("Finds words that sit better in another group, words with no group yet, groups that could be "
+                       "joined and groups that mix two things. The words are compared by meaning with an embedding "
+                       "model; nothing changes until you tick what you agree with and press Apply.")
+        intro.setWordWrap(True)
+        layout.addWidget(intro)
+        self._add_service_form(layout)
+
+        row = QHBoxLayout()
+        self.btnAnalyse = QPushButton("Analyse")
+        self.btnAnalyse.clicked.connect(self.analyse)
+        row.addWidget(self.btnAnalyse, 1)
+        row.addWidget(QLabel("Show:"))
+        self.sensitivityCombo = QComboBox()
+        for label, level in SENSITIVITIES:
+            self.sensitivityCombo.addItem(label, level)
+        self.sensitivityCombo.setCurrentIndex(self.sensitivityCombo.findData(DEFAULT_SENSITIVITY))
+        self.sensitivityCombo.currentIndexChanged.connect(self._fill)
+        row.addWidget(self.sensitivityCombo)
+        layout.addLayout(row)
+
+        self.statusLabel = QLabel("")
+        self.statusLabel.setWordWrap(True)
+        layout.addWidget(self.statusLabel)
+
+        self.table = QTableWidget()
+        self.table.setColumnCount(5)
+        self.table.setHorizontalHeaderLabels(["Use", "Suggestion", "Why", "Confidence", "New group name"])
+        header = self.table.horizontalHeader()
+        header.setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
+        for column in (0, 3, 4):
+            header.setSectionResizeMode(column, QHeaderView.ResizeMode.ResizeToContents)
+        self.table.verticalHeader().setVisible(False)
+        self.table.setWordWrap(True)
+        self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+        self.table.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+        layout.addWidget(self.table)
+
+        buttons = QHBoxLayout()
+        self.btnApply = QPushButton("Apply")
+        self.btnApply.setEnabled(False)
+        self.btnApply.clicked.connect(self.accept)
+        self.btnCancel = QPushButton("Cancel")
+        self.btnCancel.clicked.connect(self.reject)
+        buttons.addWidget(self.btnApply)
+        buttons.addWidget(self.btnCancel)
+        layout.addLayout(buttons)
+
+        self.setLayout(layout)
+
+    def _sends_text(self, host):
+        return (f"Pressing Analyse sends all {len(self.texts)} distinct words to {host}: only the words, no group "
+                f"names and no notes.")
+
+    def _set_busy(self, busy):
+        self.btnAnalyse.setEnabled(not busy)
+
+    # --- asking --------------------------------------------------------------------------------------------------
+
+    def analyse(self):
+        if len(self.groups) < 2 or len(self.texts) < 4:
+            self._status("Add at least two groups and a few words first.", error=True)
+            return
+        provider = self._checked_provider()
+        if provider is None:
+            return
+        if embeddings.sends_off_this_computer(provider["baseUrl"]):
+            preview = ", ".join(self.texts[:8]) + (", …" if len(self.texts) > 8 else "")
+            if not askUser(f"Send these {len(self.texts)} words to {embeddings.host_of(provider['baseUrl'])}?\n\n"
+                           f"Only the words are sent: no group names, no notes.\n\n{preview}", parent=self,
+                           title="Reorganize Groups"):
+                return
+        self._save_service()
+        self._set_busy(True)
+        self._status("Asking the embedding service…")
+        entries, labels = self.entries, self.labels
+        QueryOp(parent=self, op=lambda _col: compute_reorganization(entries, labels, provider),
+                success=self._on_analysed).failure(self._on_failed).with_progress(
+            "Embedding the words…").run_in_background()
+
+    def _on_analysed(self, recommendations):
+        if self._closed:
+            return
+        self._set_busy(False)
+        self.recommendations = recommendations
+        self.analysed = True
+        self._rows, self._remembered = [], {}  # a new analysis: nothing carries over from the last one
+        self._fill()
+
+    # --- showing them --------------------------------------------------------------------------------------------
+
+    def _fill(self, *_):
+        if not self.analysed:
+            return
+        for recommendation, check, edit in self._rows:  # keep what was ticked or typed across a change of filter
+            self._remembered[id(recommendation)] = (check.isChecked(), edit.text() if edit else "")
+        level = self.sensitivityCombo.currentData()
+        shown = [r for r in self.recommendations if r.level <= level]
+        self.table.clearContents()
+        self.table.setRowCount(len(shown))
+        self._rows = []
+        for row, recommendation in enumerate(shown):
+            ticked, name = self._remembered.get(id(recommendation), (True, recommendation.name))
+            check = _check_cell(self.table, row)
+            check.setChecked(ticked)
+            check.toggled.connect(self._update_apply)
+            what, why = regroup.describe(recommendation, self.words)
+            self.table.setItem(row, 1, self._text_item(what))
+            self.table.setItem(row, 2, self._text_item(why))
+            self.table.setItem(row, 3, self._text_item(regroup.LEVELS[recommendation.level]))
+            edit = None
+            if recommendation.kind == "split":
+                edit = QLineEdit(name)
+                self.table.setCellWidget(row, 4, edit)
+            self._rows.append((recommendation, check, edit))
+        self.table.resizeRowsToContents()
+        hidden = len(self.recommendations) - len(shown)
+        if shown:
+            self._status(f"{self._summary(shown)}. Untick what you disagree with; rename a new group if you like."
+                         + (f" {hidden} more at a lower confidence." if hidden else ""))
+        else:
+            self._status("Nothing to suggest: your groups look consistent."
+                         + (f" ({hidden} more at a lower confidence: change “Show”.)" if hidden else ""))
+        self._update_apply()
+
+    @staticmethod
+    def _text_item(text):
+        item = QTableWidgetItem(text)
+        item.setFlags(Qt.ItemFlag.ItemIsEnabled)
+        return item
+
+    @staticmethod
+    def _summary(shown):
+        counts = {}
+        for recommendation in shown:
+            counts[recommendation.kind] = counts.get(recommendation.kind, 0) + 1
+        names = {"move": "word to move", "assign": "ungrouped word to place", "merge": "join", "split": "split"}
+        return ", ".join(f"{counts[kind]} {names[kind]}{'' if counts[kind] == 1 else 's'}" for kind in names
+                         if kind in counts)
+
+    def _update_apply(self, *_):
+        count = len(self.chosen())
+        self.btnApply.setEnabled(count > 0)
+        self.btnApply.setText(f"Apply {count} change{'' if count == 1 else 's'}" if count else "Apply")
+
+    # --- the answer ----------------------------------------------------------------------------------------------
+
+    def chosen(self):
+        """The ticked recommendations, a split carrying the name typed for its new group."""
+        return [replace(recommendation, name=edit.text()) if edit else recommendation
+                for recommendation, check, edit in self._rows if check.isChecked()]
+
+    def get_result(self):
+        """(groups, entries, applied): copies after the ticked recommendations; `applied` counts them by kind."""
+        return regroup.apply(self.groups, self.entries, self.chosen(), suggestion_lightness())
 
 
 class GroupManagerDialog(QDialog):
@@ -915,6 +1153,7 @@ class GroupManagerDialog(QDialog):
         self.resize(420, 400)
         self.groups = dict(groups)
         self.entries = [dict(e) for e in entries]
+        self.needs_recolor = False  # True once words changed group: notes already coloured keep the old group
 
         layout = QVBoxLayout()
 
@@ -926,6 +1165,10 @@ class GroupManagerDialog(QDialog):
         self.btnSuggest.setToolTip("Give groups with a similar meaning similar colours")
         self.btnSuggest.clicked.connect(self.suggest_colors)
         top.addWidget(self.btnSuggest)
+        self.btnReorganize = QPushButton("Reorganize…")
+        self.btnReorganize.setToolTip("Find words that fit another group better, groups to join and groups to split")
+        self.btnReorganize.clicked.connect(self.reorganize)
+        top.addWidget(self.btnReorganize)
         layout.addLayout(top)
 
         self.table = QTableWidget()
@@ -1012,6 +1255,17 @@ class GroupManagerDialog(QDialog):
             return
         for name, color in dialog.get_colors().items():
             self.groups[name] = {"color": color, "bold": group_bold(self.groups, name)}
+        self.refresh()  # like every edit here, kept only when this window is saved
+
+    def reorganize(self):
+        if len(self.groups) < 2:
+            QMessageBox.information(self, "Reorganize Groups", "Add at least two groups first.")
+            return
+        dialog = ReorganizeGroupsDialog(self.groups, self.entries, parent=self)
+        if dialog.exec() != QDialog.DialogCode.Accepted:
+            return
+        self.groups, self.entries, applied = dialog.get_result()
+        self.needs_recolor = self.needs_recolor or bool(applied)
         self.refresh()  # like every edit here, kept only when this window is saved
 
     def delete_group(self, name):
@@ -1191,6 +1445,8 @@ class ComplexWindow4(QMainWindow):
             self.groups, self.entries = dialog.get_data()
             self.refresh_table()
             self.persist()
+            if dialog.needs_recolor:
+                remind_to_recolor(self)
 
     def share_functionality(self):
         data_to_share = read_config()
@@ -1383,6 +1639,17 @@ def create_group_and_assign(editor):
     assign_selection_to_group(editor, name, color, bold)
 
 
+def remind_to_recolor(parent):
+    """After words changed group: the notes already coloured keep the old group (and so the old colour, or none for
+    a group that no longer exists) until they are coloured again."""
+    QMessageBox.information(
+        parent, "Reorganize Groups",
+        "Saved. Notes that are already coloured keep their old groups until you colour them again:\n\n"
+        "• in the Browser: select the notes, then Notes → “Color Coding: color the words in selected notes”\n"
+        "• for a whole deck: its gear menu → “Color Coding: color this deck's notes”\n\n"
+        "Edit → Undo reverts such a run.")
+
+
 def _manage_groups_standalone(editor):
     """Open the group manager on the live config (outside the settings window)
     and persist the result. Returns True if changes were saved."""
@@ -1393,6 +1660,8 @@ def _manage_groups_standalone(editor):
         return False
     groups, entries = dialog.get_data()
     write_config({"groups": groups, "entries": entries})
+    if dialog.needs_recolor:
+        remind_to_recolor(editor.parentWindow)
     return True
 
 

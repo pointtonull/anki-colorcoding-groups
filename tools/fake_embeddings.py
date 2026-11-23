@@ -27,10 +27,56 @@ MEANING = {
 }
 
 
+# Reorganising embeds each word alone, so every word of the demo world below has a topic: a direction in an
+# 8-dimensional space (plus a little stable noise, so words of one topic are near each other but not identical).
+# Countries sit close to cities, which is what makes them worth joining; food and animals are far apart; the rest are
+# unrelated.
+TOPICS = {
+    "city": [1, 0, 0, 0, 0, 0, 0, 0], "country": [0.9, 0.436, 0, 0, 0, 0, 0, 0],
+    "medicine": [0, 0, 1, 0, 0, 0, 0, 0], "code": [0, 0, 0, 1, 0, 0, 0, 0], "people": [0, 0, 0, 0, 1, 0, 0, 0],
+    "dates": [0, 0, 0, 0, 0, 1, 0, 0], "food": [0, 0, 0, 0, 0, 0, 1, 0], "animals": [0, 0, 0, 0, 0, 0, -0.5, 0.866],
+}
+WORD_TOPIC = {}
+for _topic, _words in {
+    "city": "Paris London Kyoto Lima Oslo",
+    "country": "France Japan Peru Norway",
+    "medicine": "flu fever cough rash migraine",
+    "code": "async await lambda yield",
+    "people": "Ada Turing Babbage Hopper",
+    "dates": "1843 1969 1991 2001",
+    "food": "bread cheese butter honey",
+    "animals": "cat dog horse",
+}.items():
+    WORD_TOPIC.update({word: _topic for word in _words.split()})
+
+
+def reorganize_world():
+    """(groups, entries) of an untidy demo vocabulary: "migraine" sits in Cities (it belongs with the medical words),
+    "Oslo" has no group, Cities and Countries mean nearly the same, and Mixed holds food and animals."""
+    colors = {"Cities": "#d9534f", "Countries": "#f0ad4e", "Medicine": "#5bc0de", "Code": "#5cb85c",
+              "People": "#9b59b6", "Dates": "#95a5a6", "Mixed": "#16a085"}
+    groups = {name: {"color": color, "bold": False} for name, color in colors.items()}
+    filed = {
+        "Cities": "Paris London Kyoto Lima migraine",
+        "Countries": "France Japan Peru Norway",
+        "Medicine": "flu fever cough rash",
+        "Code": "async await lambda yield",
+        "People": "Ada Turing Babbage Hopper",
+        "Dates": "1843 1969 1991 2001",
+        "Mixed": "bread cheese butter honey cat dog horse",
+    }
+    entries = [{"word": word, "group": name} for name, words in filed.items() for word in words.split()]
+    entries.append({"word": "Oslo", "group": ""})
+    return groups, entries
+
+
 def vector_for(text):
     name = text.split(":", 1)[0]
     if name in MEANING:
         return MEANING[name]
+    if text in WORD_TOPIC:
+        digest = hashlib.sha256(text.encode("utf-8")).digest()
+        return [axis + (byte / 255 - 0.5) * 0.1 for axis, byte in zip(TOPICS[WORD_TOPIC[text]], digest)]
     digest = hashlib.sha256(name.encode("utf-8")).digest()
     return [byte / 255 - 0.5 for byte in digest[:5]]
 

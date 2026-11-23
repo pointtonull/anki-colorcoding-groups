@@ -199,13 +199,25 @@ def analyse(labels, vectors, level=LENIENT):
 
     # Merges, splits and the yardstick are judged on the groups as they stand once the moves are made (the order
     # `apply` works in): a misfiled word drags two centroids towards each other and the yardstick down with them.
-    leaving = {recommendation.items[0] for recommendation in recommendations if recommendation.kind == "move"}
-    after = _Groups(["" if item in leaving else label for item, label in enumerate(labels)], units)
-    yardstick = after.yardstick()
-    if yardstick is not None:
-        merges = _merges(after, units, yardstick, level)
-        recommendations = _without_covered_moves(recommendations, merges)
-        recommendations += merges + _splits(after, units, yardstick, level)
+    # Only the moves that pass the sensitivity being judged count as made: at "likely" a borderline move is not on the
+    # list, so it must not change the groups the other recommendations are judged on. One pass per sensitivity, each
+    # structural recommendation keeping the strictest one where it holds, makes analysing at a level give exactly the
+    # recommendations of the lenient analysis that are at that level or stricter.
+    structural = {}
+    for at in range(level + 1):
+        leaving = {r.items[0] for r in recommendations if r.kind == "move" and r.level <= at}
+        after = _Groups(["" if item in leaving else label for item, label in enumerate(labels)], units)
+        yardstick = after.yardstick()
+        if yardstick is None:
+            continue
+        names = [r.name for r in structural.values() if r.kind == "split"]
+        for found in _merges(after, units, yardstick, at) + _splits(after, units, yardstick, at, names):
+            key = ("merge", frozenset((found.source, found.target))) if found.kind == "merge" else ("split", found.source)
+            if key not in structural:
+                found.level = at
+                structural[key] = found
+    merges = [r for r in structural.values() if r.kind == "merge"]
+    recommendations = _without_covered_moves(recommendations, merges) + list(structural.values())
 
     recommendations.sort(key=lambda r: (KIND_ORDER[r.kind], r.level, -r.score))
     return recommendations
@@ -317,8 +329,9 @@ def _part_statistics(gram, parts):
     return overlaps, apart, rows
 
 
-def _splits(groups, units, yardstick, level):
-    found, taken = [], set(groups.names)
+def _splits(groups, units, yardstick, level, proposed=()):
+    """`proposed`: names already proposed for other splits (by an earlier, stricter pass): not proposed again."""
+    found, taken = [], set(groups.names) | set(proposed)
     for name in groups.names:
         items = groups.members[name]
         if not MIN_SPLIT_GROUP <= len(items) <= MAX_SPLIT_GROUP:
@@ -343,6 +356,37 @@ def _splits(groups, units, yardstick, level):
             evidence={"ratio": apart / yardstick, "overlap": max(overlaps), "stays": len(parts[1 - side]),
                       "central": [items[i] for i in central[:3]]}))
     return found
+
+
+# --- telling the user -------------------------------------------------------------------------------------------
+
+def describe(recommendation, words, limit=3):
+    """(what, why): two plain sentences for one recommendation. `words[i]` is the text shown for item i; at most
+    `limit` example words are quoted."""
+    r, e = recommendation, recommendation.evidence
+
+    def quoted(items):
+        return ", ".join(f"“{words[i]}”" for i in list(items)[:limit])
+
+    if r.kind in ("move", "assign"):
+        word = words[r.items[0]]
+        what = f"Move “{word}” from {r.source} to {r.target}" if r.kind == "move" else f"Put “{word}” in {r.target}"
+        why = f"Reads like {quoted(e.get('near_target', ()))} in {r.target}"
+        if e.get("near_source"):
+            why += f" more than like {quoted(e['near_source'])} in {r.source}"
+        return what, why + "."
+    if r.kind == "merge":
+        why = (f"The two groups are closer than yours usually are ({e.get('ratio', 0):.0%} of the usual distance "
+               f"between neighbouring groups)")
+        if e.get("examples"):
+            why += f"; {quoted(e['examples'])} from {r.source} would sit well in {r.target}"
+        return f"Join {r.source} into {r.target}", why + "."
+    if r.kind == "split":
+        what = f"Split {len(r.items)} words off {r.source} into a new group"
+        why = (f"{quoted(e.get('central', r.items))} and {max(len(r.items) - limit, 0)} more resemble each other and "
+               f"not the {e.get('stays', '?')} words that stay in {r.source}.")
+        return what, why
+    return r.kind, ""
 
 
 # --- applying them ----------------------------------------------------------------------------------------------
