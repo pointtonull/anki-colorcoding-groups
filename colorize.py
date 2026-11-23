@@ -109,18 +109,28 @@ def is_case_sensitive(word):
     return word != word.lower()
 
 
+_SPACE = re.compile(r"\s+")
+
+
+def squash_space(text):
+    """`text` with every run of whitespace (spaces, newlines, tabs, non-breaking spaces) as one plain space. A
+    phrase is matched, keyed and named that way: HTML renders such a run as one space, so "output\\n  token" in a
+    field is the phrase "output token" to whoever reads it. changer_static.js (squashSpace) does the same."""
+    return _SPACE.sub(" ", text)
+
+
 class Matcher:
     """The words to colour, compiled once: use `colorize_html(text, matcher)` for each field."""
 
     def __init__(self, config):
         groups = config.get("groups", {})
-        self.group_of = {}  # keyed by the word as written, so "us" and "US" stay two entries
+        self.group_of = {}  # keyed by the word as written (whitespace squashed), so "us" and "US" stay two entries
         for entry in config.get("entries", []):
             word, group = entry.get("word", ""), entry.get("group", "")
             group_value = groups.get(group)
             color = group_value.get("color") if isinstance(group_value, dict) else group_value
-            if word and _css_color(color):
-                self.group_of[word] = group  # a repeated word: the later entry wins, as in the editor
+            if word.strip() and _css_color(color):
+                self.group_of[squash_space(word)] = group  # a repeated word: the later entry wins, as in the editor
         # "south-east Europe" beats "Europe"; at equal length an exact-case term beats an any-case one ("US" vs "us")
         terms = sorted(self.group_of, key=lambda term: (-len(term), not is_case_sensitive(term)))
         if not terms:
@@ -132,7 +142,8 @@ class Matcher:
         for term in terms:
             lead = f"(?<![{_WORD}])" if re.match(f"[{_WORD}]", term[0]) else ""
             trail = f"(?![{_WORD}])" if re.match(f"[{_WORD}]", term[-1]) else ""
-            body = re.escape(term)
+            # the gaps between a phrase's words match any whitespace run (see squash_space)
+            body = r"\s+".join(re.escape(piece) for piece in _SPACE.split(term))
             if is_case_sensitive(term):
                 body = f"(?-i:{body})"  # the pattern is re.I as a whole (the protected markup needs that)
             alternatives.append(lead + body + trail)
@@ -141,6 +152,7 @@ class Matcher:
 
     def group_for(self, text):
         """The group of the term that matched `text`: the exact-case entry if there is one, else the any-case one."""
+        text = squash_space(text)
         group = self.group_of.get(text)
         return group if group is not None else self.group_of[text.lower()]
 
@@ -181,7 +193,7 @@ def _wrap(raw, matcher):
         raw_start, raw_end = starts[match.start()], ends[match.end() - 1]
         group = matcher.group_for(match.group())
         out.append(raw[last_raw:raw_start])
-        out.append(f'<span class="{SPAN_CLASS}" data-name="{html.escape(match.group())}" '
+        out.append(f'<span class="{SPAN_CLASS}" data-name="{html.escape(squash_space(match.group()))}" '
                    f'data-group="{html.escape(group)}">{raw[raw_start:raw_end]}</span>')
         last_raw = raw_end
     out.append(raw[last_raw:])

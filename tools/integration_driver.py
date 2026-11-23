@@ -50,6 +50,29 @@ SMART_CASE_EXPECTED = [
     ["NEW YORK>Places", "York>Other"],
     ["FROM>SQL"],
 ]
+# A phrase across the whitespace HTML collapses: a newline plus an indent, a non-breaking space, a double space. Each run
+# gives the coloured span's "text|data-name>group" (the text is kept as written, the name is squashed).
+PHRASE_JS = """(function(){
+    function run(entries, text) {
+        var box = document.createElement('div');
+        box.textContent = text;
+        colorizeWords(box, buildWordMap(entries));
+        return Array.from(box.querySelectorAll('.ColorCoding')).map(function(s){
+            return s.textContent + '|' + s.dataset.name + '>' + s.dataset.group; });
+    }
+    return [
+        run([{word: 'output token', group: 'Object'}], 'the first output\\n  token, Output\\u00a0Token'),
+        run([{word: 'Vindolanda and\\u00a0Housteads', group: 'Landmark'}], 'Vindolanda and Housteads'),
+        run([{word: 'output token', group: 'Object'}], 'outputtoken'),
+        run([{word: ' \\u00a0', group: 'Object'}], 'a  b'),
+    ];
+})()"""
+PHRASE_EXPECTED = [
+    ["output\n  token|output token>Object", "Output\u00a0Token|Output Token>Object"],
+    ["Vindolanda and Housteads|Vindolanda and Housteads>Landmark"],
+    [],
+    [],
+]
 FIELDS_READY_JS =("(function(){var n=0;document.querySelectorAll('*').forEach(function(e){if(e.shadowRoot){"
                    "var ed=e.shadowRoot.querySelector('anki-editable');if(ed)n++;}});return n>=2;})()")
 
@@ -191,6 +214,10 @@ def scenario():
     yield smart
     check("editor script: smart case (from any case, FROM exact, us/US apart, fallback, boundaries)",
           smart.value == SMART_CASE_EXPECTED, smart.value)
+    phrases = kit.js_value(web, PHRASE_JS, "the editor script to colour the phrase samples")
+    yield phrases
+    check("editor script: a phrase matches across newlines, non-breaking spaces and double spaces",
+          phrases.value == PHRASE_EXPECTED, phrases.value)
     check("editor: no inline style in the field", "style=" not in editor_html)
     got = {(group, color) for group, color, _weight in spans.value}
     check("editor: spans render in their group's colour", bool(got) and all(color == rgb[group] for group, color in got), spans.value)

@@ -4,9 +4,15 @@
 console.log("Starting static changer");
 var word_data;
 
-// Words are keyed as written, so "us" and "US" stay two entries (see isCaseSensitive).
+// Every run of whitespace (spaces, newlines, non-breaking spaces) as one plain space. HTML renders such a run as one
+// space, so "output\n  token" in a field is the phrase "output token". colorize.py (squash_space) does the same.
+function squashSpace(text) {
+    return text.replace(/\s+/g, ' ');
+}
+
+// Words are keyed as written (whitespace squashed), so "us" and "US" stay two entries (see isCaseSensitive).
 function buildWordMap(data) {
-    return new Map(data.map(item => [item.word, item]));
+    return new Map(data.filter(item => item.word.trim()).map(item => [squashSpace(item.word), item]));
 }
 
 function initializeWithData(data, css) {
@@ -150,7 +156,10 @@ function colorizeWords(editableElement, wordMap) {
     const alternatives = rawTerms.map(term => {
         const lead = isWordChar(term[0]) ? '(?<!\\w)' : '';
         const trail = isWordChar(term[term.length - 1]) ? '(?!\\w)' : '';
-        return lead + (isCaseSensitive(term) ? escapeRegExp(term) : anyCase(term)) + trail;
+        // the gaps between a phrase's words match any whitespace run (see squashSpace)
+        const exact = isCaseSensitive(term);
+        const body = term.split(/\s+/).map(piece => exact ? escapeRegExp(piece) : anyCase(piece)).join('\\s+');
+        return lead + body + trail;
     });
 
     const pattern = new RegExp('(' + alternatives.join('|') + ')', 'g');
@@ -173,7 +182,8 @@ function colorizeWords(editableElement, wordMap) {
             const start = match.index;
 
             // the exact-case entry if there is one, else the any-case (all-lowercase) one
-            const matched_item = wordMap.get(matchedText) || wordMap.get(matchedText.toLowerCase());
+            const name = squashSpace(matchedText);
+            const matched_item = wordMap.get(name) || wordMap.get(name.toLowerCase());
             if (!matched_item) {
                 continue;  // not a term after all (an exotic case mapping): leave the text as it is
             }
@@ -187,7 +197,7 @@ function colorizeWords(editableElement, wordMap) {
             let span = document.createElement('span');
             span.textContent = matchedText;
             span.className = 'ColorCoding';
-            span.dataset.name = matchedText;
+            span.dataset.name = name;
             span.dataset.group = matched_item.group;
             fragment.appendChild(span);
 

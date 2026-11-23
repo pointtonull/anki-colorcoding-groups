@@ -61,6 +61,31 @@ class ColorizeTests(unittest.TestCase):
     def test_phrases(self):
         self.assertEqual(paint("Ada Lovelace"), span("Ada Lovelace", "People"))
 
+    def test_a_phrase_matches_across_any_whitespace(self):
+        # HTML renders a newline, an indent or &nbsp; as one space, so they must not break a phrase the user saw
+        # as "Ada Lovelace" (the stored field of a real note had "output\n  token").
+        for gap in ("\n  ", "\t", "  ", "&nbsp;", " &nbsp;", "\xa0", " \n"):
+            with self.subTest(gap=gap):
+                written = f"Ada{gap}Lovelace"
+                self.assertEqual(paint(written), span(written, "People", name="Ada Lovelace"))
+
+    def test_whitespace_inside_a_stored_entry_is_flexible_too(self):
+        # an entry saved from a selection can carry a non-breaking space: it still matches a plain one
+        config = {"groups": {"Places": {"color": "red"}}, "entries": [{"word": "Vindolanda and\xa0Housteads", "group": "Places"}]}
+        matcher = colorize.make_matcher(config)
+        for text in ("Vindolanda and Housteads", "Vindolanda and&nbsp;Housteads", "Vindolanda\nand  Housteads"):
+            with self.subTest(text=text):
+                self.assertIn('data-group="Places"', colorize.colorize_html(text, matcher))
+
+    def test_a_phrase_still_needs_its_whitespace_and_its_boundaries(self):
+        self.assertEqual(paint("AdaLovelace"), "AdaLovelace")
+        self.assertEqual(paint("Ada<br>Lovelace"), "Ada<br>Lovelace")
+        self.assertEqual(paint("Ada Lovelaces"), "Ada Lovelaces")
+
+    def test_an_entry_of_only_whitespace_colours_nothing(self):
+        config = {"groups": {"Places": {"color": "red"}}, "entries": [{"word": " \xa0", "group": "Places"}]}
+        self.assertEqual(colorize.colorize_html("a  b\xa0c", colorize.make_matcher(config)), "a  b\xa0c")
+
     def test_word_boundaries(self):
         self.assertEqual(paint("asynchronous"), "asynchronous")
         self.assertEqual(paint("async"), span("async", "Code"))
