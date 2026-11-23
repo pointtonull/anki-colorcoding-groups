@@ -234,6 +234,25 @@ def scenario():
     suggest.providerCombo.setCurrentIndex(suggest.providerCombo.findData("ollama"))  # what the picture shows: the local preset
     yield from shoot_dialog(suggest, "suggest-colors.png", "the colour suggestions")
 
+    kit.step("the reorganize groups dialog")
+    fake = fake_embeddings.FakeEmbeddings()
+    base_url = fake.start()
+    untidy_groups, untidy_entries = fake_embeddings.reorganize_world()  # invented: a misfiled word, a join, a mixed group
+    reorganize = cc.ReorganizeGroupsDialog(untidy_groups, untidy_entries, parent=add)
+    reorganize.resize(980, 600)
+    reorganize.show()
+    yield kit.wait(lambda: kit.exposed(reorganize), "the Reorganize Groups dialog to appear on screen")
+    reorganize.providerCombo.setCurrentIndex(reorganize.providerCombo.findData("custom"))
+    reorganize.addressEdit.setText(base_url)
+    reorganize.modelEdit.setText("fake-model")
+    reorganize.analyse()
+    yield kit.wait(lambda: reorganize.analysed, "the reorganize suggestions to arrive", 20000)
+    fake.stop()
+    kit.check("the reorganize picture lists a join, a split, a move and a placement", reorganize.table.rowCount() == 4,
+              reorganize.table.rowCount())
+    reorganize.providerCombo.setCurrentIndex(reorganize.providerCombo.findData("ollama"))  # what the picture shows: the local preset
+    yield from shoot_dialog(reorganize, "reorganize-groups.png", "the reorganize suggestions")
+
     kit.step("done")
     add.set_note(mw.col.new_note(mw.col.models.by_name("Basic")), mw.col.decks.id("Default"))  # blank: no "Discard?" prompt
     add.close()

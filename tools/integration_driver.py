@@ -519,6 +519,226 @@ def scenario():
     check("manager: the table shows the new colour", manager.table.item(1, 1).text() == "#123456", manager.table.item(1, 1).text())
     manager.close()
 
+    # --- reorganize groups: the same service form, but every word is sent (alone) and the answer is a list ----
+    kit.step("reorganize: the dialog and what it would send")
+    world_groups, world_entries = fake_embeddings.reorganize_world()
+    world_words = sorted({entry["word"] for entry in world_entries})
+    fake = fake_embeddings.FakeEmbeddings()  # a new one: the suggest section stopped the other
+    base_url = fake.start()
+
+    def listing(reorganizing):
+        """What the table lists, as comparable tuples: moves and placements by word, splits by their words, merges by
+        the pair of groups (which of the two joins the other can flip with the sizes)."""
+        rows = []
+        for recommendation, _box, _edit in reorganizing._rows:
+            words = tuple(sorted(reorganizing.words[i] for i in recommendation.items))
+            if recommendation.kind in ("move", "assign"):
+                rows.append((recommendation.kind, words[0], recommendation.source, recommendation.target))
+            elif recommendation.kind == "split":
+                rows.append(("split", words, recommendation.source))
+            else:
+                rows.append(("merge", frozenset((recommendation.source, recommendation.target))))
+        return rows
+
+    tidy = cc.ReorganizeGroupsDialog(world_groups, world_entries)
+    tidy.show()
+    yield kit.wait(lambda: kit.exposed(tidy), "the Reorganize Groups dialog to appear on screen")
+    check("reorganize dialog: shares the service set up for Suggest Colors",
+          (tidy.providerCombo.currentData(), tidy.modelEdit.text(), tidy.keyEdit.text()) == ("custom", "fake-model", "sk-fake-123"),
+          (tidy.providerCombo.currentData(), tidy.modelEdit.text()))
+    check("reorganize dialog: every distinct word of the demo vocabulary is up for analysis",
+          sorted(tidy.texts) == world_words and len(world_words) == 33, len(tidy.texts))
+    tidy.addressEdit.setText("https://api.example.com/v1")
+    label = tidy.privacyLabel.text()
+    check("reorganize dialog: says all the words go, only the words, and where to",
+          "all 33 distinct words" in label and "api.example.com" in label and "only the words" in label
+          and "no group names" in label, label)
+    tidy.addressEdit.setText(base_url)
+    check("reorganize dialog: a service on this computer is said to stay there", "stays on this computer" in tidy.privacyLabel.text(),
+          tidy.privacyLabel.text())
+
+    asked = []
+    cc.askUser = lambda text, *args, **kwargs: (asked.append(text), False)[1]  # declines: sends nothing
+    tidy.addressEdit.setText("https://api.example.com/v1")
+    saved_before = cc.read_settings()
+    tidy.analyse()
+    check("reorganize privacy: a remote service is asked about first, naming the host, the words and what is left out",
+          len(asked) == 1 and "api.example.com" in asked[0] and "Paris" in asked[0] and "no group names" in asked[0], asked)
+    check("reorganize privacy: declining sends nothing, starts nothing and saves nothing",
+          tidy.btnAnalyse.isEnabled() and not fake.requests and not tidy.analysed and cc.read_settings() == saved_before)
+    cc.askUser = lambda *args, **kwargs: True
+
+    kit.step("reorganize: a successful analysis")
+    tidy.addressEdit.setText(base_url)
+    tidy.keyEdit.setText("sk-fake-456")
+    tidy.analyse()
+    yield kit.wait(lambda: tidy.analysed, "the analysis to arrive", 20000)
+    sent = [text for request in fake.requests for text in request["body"]["input"]]
+    check("reorganize: posts the words to /v1/embeddings in batches, with the model and the key",
+          [len(request["body"]["input"]) for request in fake.requests] == [32, 1]
+          and all(request["path"] == "/v1/embeddings" and request["body"]["model"] == "fake-model"
+                  and request["authorization"] == "Bearer sk-fake-456" for request in fake.requests), fake.requests[:1])
+    check("reorganize: sends each distinct word once and nothing else (no group name, no note)",
+          sorted(sent) == world_words and all(":" not in text for text in sent), sent)
+    expected = {("move", "migraine", "Cities", "Medicine"), ("assign", "Oslo", "", "Cities"),
+                ("split", ("cat", "dog", "horse"), "Mixed"), ("merge", frozenset(("Cities", "Countries")))}
+    rows = listing(tidy)
+    check("reorganize: the default sensitivity lists the clear and likely suggestions, not the borderline one",
+          len(rows) == 4 and set(rows) == expected, rows)
+    texts_shown = {tidy.table.item(row, 1).text() for row in range(tidy.table.rowCount())}
+    check("reorganize: the table says it in plain words",
+          {"Move “migraine” from Cities to Medicine", "Put “Oslo” in Cities"} <= texts_shown, texts_shown)
+    check("reorganize: only a split gets a name to edit, proposed as a free name",
+          [edit.text() for _r, _b, edit in tidy._rows if edit] == ["Mixed 2"]
+          and sum(edit is not None for _r, _b, edit in tidy._rows) == 1)
+    check("reorganize: the status counts what is listed and what is hidden",
+          "1 more at a lower confidence" in tidy.statusLabel.text() and tidy.btnApply.text() == "Apply 4 changes",
+          (tidy.statusLabel.text(), tidy.btnApply.text()))
+
+    sent_before = len(fake.requests)
+    tidy.sensitivityCombo.setCurrentIndex(tidy.sensitivityCombo.findData(2))
+    wide = listing(tidy)
+    check("reorganize: including borderline adds the weak move, with no new request",
+          len(wide) == 5 and ("move", "horse", "Mixed", "Cities") in wide and len(fake.requests) == sent_before, wide)
+    tidy.sensitivityCombo.setCurrentIndex(tidy.sensitivityCombo.findData(0))
+    check("reorganize: clear cases only keeps the clear ones", set(listing(tidy)) == expected, listing(tidy))
+    tidy.sensitivityCombo.setCurrentIndex(tidy.sensitivityCombo.findData(1))
+
+    kit.step("reorganize: choosing what to apply")
+    for recommendation, box, edit in tidy._rows:
+        if recommendation.kind == "merge":
+            box.setChecked(False)
+        if edit:
+            edit.setText("Animals")
+    check("reorganize: unticking a row updates the Apply button", tidy.btnApply.text() == "Apply 3 changes", tidy.btnApply.text())
+    tidy.sensitivityCombo.setCurrentIndex(tidy.sensitivityCombo.findData(2))
+    tidy.sensitivityCombo.setCurrentIndex(tidy.sensitivityCombo.findData(1))
+    check("reorganize: a change of sensitivity keeps what was unticked and renamed",
+          tidy.btnApply.text() == "Apply 3 changes" and [edit.text() for _r, _b, edit in tidy._rows if edit] == ["Animals"],
+          tidy.btnApply.text())
+    tidied_groups, tidied_entries, applied = tidy.get_result()
+    where = {entry["word"]: entry["group"] for entry in tidied_entries}
+    check("reorganize: the ticked suggestions are applied as shown",
+          where["migraine"] == "Medicine" and where["Oslo"] == "Cities" and where["bread"] == "Mixed"
+          and {where[word] for word in ("cat", "dog", "horse")} == {"Animals"}, where)
+    check("reorganize: the unticked join is not made", where["France"] == "Countries" and {"Cities", "Countries"} <= set(tidied_groups))
+    others = {group["color"] for name, group in tidied_groups.items() if name != "Animals"}
+    new_color = tidied_groups["Animals"]["color"]
+    check("reorganize: the new group gets a colour of its own", len(new_color) == 7 and new_color not in others, new_color)
+    check("reorganize: it counts what it did, and leaves the dialog's own data alone",
+          applied == {"move": 1, "assign": 1, "split": 1} and (tidy.groups, tidy.entries) == fake_embeddings.reorganize_world(),
+          applied)
+    for recommendation, box, _edit in tidy._rows:
+        if recommendation.kind == "merge":
+            box.setChecked(True)
+    joined_groups, joined_entries, joined = tidy.get_result()
+    together = {entry["group"] for entry in joined_entries if entry["word"] in ("Paris", "France")}
+    check("reorganize: a ticked join puts both groups' words in one group",
+          joined.get("merge") == 1 and len(together) == 1 and together <= set(joined_groups)
+          and len({"Cities", "Countries"} & set(joined_groups)) == 1, (joined, together))
+    saved = cc.read_settings().get("colorSuggestions")
+    colours_again = cc.SuggestColorsDialog(groups, entries)
+    check("reorganize: the service is remembered, and Suggest Colors opens on it",
+          saved == {"provider": "custom", "baseUrl": base_url, "model": "fake-model", "apiKey": "sk-fake-456"}
+          and colours_again.keyEdit.text() == "sk-fake-456", saved)
+    colours_again.close()
+
+    kit.step("reorganize: failures say what is wrong")
+    fake.mode = "unauthorized"
+    tidy.analyse()
+    yield kit.wait(lambda: tidy.btnAnalyse.isEnabled(), "the rejected request to come back", 20000)
+    status = tidy.statusLabel.text()
+    check("reorganize: a rejected key is explained and the key is not shown",
+          "HTTP 401" in status and "Incorrect API key" in status and "sk-fake-456" not in status, status)
+    check("reorganize: a failed analysis leaves what was listed", len(tidy._rows) == 4 and tidy.btnApply.isEnabled())
+    fake.mode = "ok"
+    fake.stop()
+    tidy.analyse()
+    yield kit.wait(lambda: tidy.btnAnalyse.isEnabled(), "the unreachable service to be reported", 20000)
+    check("reorganize: an unreachable service is reported", "Could not reach 127.0.0.1" in tidy.statusLabel.text(),
+          tidy.statusLabel.text())
+    tidy.addressEdit.setText("ftp://nope")
+    tidy.analyse()
+    check("reorganize: an address that is not http(s) is refused", "not a web address" in tidy.statusLabel.text(), tidy.statusLabel.text())
+    tidy.addressEdit.setText(base_url)
+    tidy.modelEdit.setText("")
+    tidy.analyse()
+    check("reorganize: a missing model is asked for", "name of an embedding model" in tidy.statusLabel.text(), tidy.statusLabel.text())
+    two = {name: {"color": "#cccccc", "bold": False} for name in ("A", "B")}
+    for what, too_little in (("one group", cc.ReorganizeGroupsDialog({"A": two["A"]}, [{"word": w, "group": "A"} for w in "wxyz"])),
+                             ("two words", cc.ReorganizeGroupsDialog(two, [{"word": "w", "group": "A"}, {"word": "x", "group": "B"}]))):
+        too_little.analyse()
+        check(f"reorganize: not enough to go on with {what}", "at least two groups and a few words" in too_little.statusLabel.text(),
+              too_little.statusLabel.text())
+        too_little.close()
+    tidy.close()
+
+    kit.step("reorganize: applying in the group manager")
+
+    class Reorganized:  # stands in for the dialog: exec() "presses Apply" (or Cancel) and hands back this result
+        code = QDialog.DialogCode.Accepted
+        result = ({"Cities": {"color": "#222222", "bold": False}, "Mixed 2": {"color": "#333333", "bold": False}},
+                  [{"word": "Paris", "group": "Mixed 2"}], {"split": 1})
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def exec(self):
+            return Reorganized.code
+
+        def get_result(self):
+            return Reorganized.result
+
+    def a_manager():
+        return cc.GroupManagerDialog({"Cities": {"color": "#000000", "bold": True}, "Mixed": {"color": "#111111", "bold": False}},
+                                     [{"word": "Paris", "group": "Cities"}])
+
+    real_reorganize = cc.ReorganizeGroupsDialog
+    cc.ReorganizeGroupsDialog = Reorganized
+    manager = a_manager()
+    check("manager: has a Reorganize button", manager.btnReorganize.text() == "Reorganize…", manager.btnReorganize.text())
+    manager.reorganize()
+    check("manager: applying takes the groups and words the dialog made, and the table shows them",
+          manager.groups == Reorganized.result[0] and manager.entries == Reorganized.result[1] and manager.table.rowCount() == 2
+          and {manager.table.item(row, 0).text() for row in range(2)} == {"Cities", "Mixed 2"}, manager.groups)
+    check("manager: words that changed group are flagged, so that saving can say notes need colouring again", manager.needs_recolor)
+    manager.close()
+    manager = a_manager()
+    Reorganized.code = QDialog.DialogCode.Rejected
+    manager.reorganize()
+    check("manager: cancelling changes nothing", manager.groups == a_manager().groups and not manager.needs_recolor, manager.groups)
+    manager.close()
+    manager = a_manager()
+    Reorganized.code, Reorganized.result = QDialog.DialogCode.Accepted, (dict(manager.groups), list(manager.entries), {})
+    manager.reorganize()
+    check("manager: a result in which nothing took effect is no reason to remind", not manager.needs_recolor)
+    manager.close()
+    cc.ReorganizeGroupsDialog = real_reorganize
+
+    reminded = []
+
+    class Saved:  # stands in for the group manager that was closed with Save
+        needs_recolor = True
+
+        def __init__(self, groups, entries, parent=None):
+            self.pair = (groups, entries)
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        def get_data(self):
+            return self.pair
+
+    real_manager, real_reminder = cc.GroupManagerDialog, cc.remind_to_recolor
+    cc.GroupManagerDialog, cc.remind_to_recolor = Saved, lambda parent: reminded.append(parent)
+    outside_settings = types.SimpleNamespace(parentWindow=None)
+    saved_outside = cc._manage_groups_standalone(outside_settings)
+    check("save: after a reorganization the notes' old groups are explained", saved_outside is True and reminded == [None], reminded)
+    Saved.needs_recolor = False
+    cc._manage_groups_standalone(outside_settings)
+    check("save: with nothing reorganized there is no reminder", reminded == [None], reminded)
+    cc.GroupManagerDialog, cc.remind_to_recolor = real_manager, real_reminder
+
     if os.environ.get("COLORCODING_CHECK_TLS"):  # opt-in: needs the internet (and sends nothing but a dummy word)
         kit.step("TLS from Anki's own Python")
         embeddings = importlib.import_module(addon + ".embeddings")

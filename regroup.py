@@ -17,9 +17,14 @@ embedding model). Everything is judged against the user's own groups:
 Merges, splits and the yardstick are measured on the groups as they would stand once the recommended moves are made
 (the order `apply` works in). Otherwise a misfiled word drags two centroids together and the yardstick down with them:
 on the invented vocabulary with thirteen planted misfiles that alone turned a borderline split into a "likely" one.
+Only the moves that pass the sensitivity in question count as made: a borderline move that the user will not see must
+not shrink a group and hide its split. So the groups are rebuilt once per sensitivity, and a merge or a split keeps the
+strictest one at which it holds.
 
-Each recommendation carries the strictest preset it passes (`LEVELS`: clear, likely, borderline), so a caller computes
-once at the most lenient level and filters. Calibrated on one real model (qwen3-embedding-8b) and an invented
+Each recommendation carries the strictest preset it passes (`LEVELS`: clear, likely, borderline), and `analyse(level)`
+returns exactly the recommendations of `analyse(LENIENT)` whose level is at most `level` (merges compared as unordered
+pairs: which group joins which can flip with the sizes). A caller therefore computes once at the most lenient level and
+filters, as the dialog does when its sensitivity changes. Calibrated on one real model (qwen3-embedding-8b) and an invented
 vocabulary of 14 groups with planted mistakes: the ten clear misfiles scored 0.37 or more, two of the three subtle ones
 0.05 and 0.09; the one deliberately mixed group was split in 11 of 11 variants (leaving each of its words out in turn)
 and no coherent group was split at "clear" or "likely" in 136 such variants (8 at "borderline"). Other models may want
@@ -161,7 +166,9 @@ def analyse(labels, vectors, level=LENIENT):
     placements, each strongest first).
 
     `labels[i]` is the group of word i ("" or a name no word belongs to: none) and `vectors[i]` its embedding (None
-    or all zeros: the word is left out). Needs no group names beyond the labels."""
+    or all zeros: the word is left out). Needs no group names beyond the labels. Filtering the result of
+    `analyse(..., LENIENT)` by `level` gives the same recommendations as asking for `level` (the module docstring says
+    why that holds)."""
     units = [_unit(vector) for vector in vectors]
     groups = _Groups(labels, units)
     if not groups.names:
