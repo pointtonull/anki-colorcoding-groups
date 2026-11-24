@@ -101,6 +101,24 @@ function anyCase(term) {
     }).join('');
 }
 
+// Stored text that is not prose and must never get a span inside it (a span in "[sound:a.mp3]", in MathJax or in a cloze
+// hint breaks it): cloze syntax and hints, MathJax, [sound:], [anki:], [latex] and [$] blocks. The same list as
+// _PROTECTED in colorize.py, which matches it case-insensitively; here the letters are spelled out as classes because
+// the words' own pattern is case-sensitive. Matched ahead of the words, left to right, one text node at a time.
+function protectedPattern() {
+    return [
+        '\\{\\{' + anyCase('c') + '\\d+::',                      // cloze opener
+        '::[^{}]*?\\}\\}',                                       // cloze hint and closer
+        '\\}\\}',                                                // cloze closer
+        '\\\\\\(.*?\\\\\\)',                                     // MathJax, inline
+        '\\\\\\[.*?\\\\\\]',                                     // MathJax, display
+        anyCase('[sound:') + '[^\\]]*\\]',
+        anyCase('[anki:') + '[^\\]]*\\]',
+        anyCase('[latex]') + '.*?' + anyCase('[/latex]'),
+        '\\[\\$\\$?\\].*?\\[/\\$\\$?\\]',
+    ].join('|');
+}
+
 // Function to retrieve all text nodes within an element
 function getAllTextNodes(element) {
     let textNodes = [];
@@ -162,12 +180,17 @@ function colorizeWords(editableElement, wordMap) {
         return lead + body + trail;
     });
 
-    const pattern = new RegExp('(' + alternatives.join('|') + ')', 'g');
+    // group 1 is protected text (left as it is), group 2 a word; 's' lets a MathJax or [latex] block span lines
+    const pattern = new RegExp('(' + protectedPattern() + ')|(' + alternatives.join('|') + ')', 'gs');
 
     const textNodes = getAllTextNodes(editableElement);
     textNodes.forEach(node => {
         const text = node.textContent;
         if (!text) {
+            return;
+        }
+        // the contents of <script> and <style> are code, not text (colorize.py leaves them alone too)
+        if (node.parentElement && /^(script|style)$/i.test(node.parentElement.tagName)) {
             return;
         }
 
@@ -178,6 +201,9 @@ function colorizeWords(editableElement, wordMap) {
 
         pattern.lastIndex = 0;
         while ((match = pattern.exec(text)) !== null) {
+            if (match[1] !== undefined) {
+                continue;  // protected text: no span in it, and none of its characters start a word either
+            }
             const matchedText = match[0];
             const start = match.index;
 

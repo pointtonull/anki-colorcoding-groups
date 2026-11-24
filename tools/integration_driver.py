@@ -5,6 +5,7 @@ stylesheet, bulk colouring with undo, the editor, the deck scope and what the re
 $COLORCODING_SHOTS_LOG as PASS/FAIL lines; every wait is bounded (see driver_kit.py).
 """
 import importlib
+import json
 import os
 import threading
 import types
@@ -73,6 +74,34 @@ PHRASE_EXPECTED = [
     [],
     [],
 ]
+# The two matchers (colorize.py and the editor script) must give the same HTML for the same stored text. Every sample goes
+# through both and the results are compared: cloze syntax and hints, MathJax, [sound:]/[anki:]/[latex]/[$] and style/comment
+# contents stay untouched; the words around them are coloured. The words are in the protected text too, to prove it.
+PARITY_GROUPS = {"Places": {"color": "#798aff", "bold": False}, "People": {"color": "#ff44a1", "bold": True},
+                 "Code": {"color": "#3ad459", "bold": False}}
+PARITY_ENTRIES = [{"word": word, "group": group} for word, group in (
+    ("paris", "Places"), ("Ada Lovelace", "People"), ("async", "Code"), ("std::vector", "Code"), ("hint", "Code"),
+    ("sound", "Code"), ("anki", "Code"), ("latex", "Code"))]
+PARITY_SAMPLES = [
+    "{{c1::paris::which paris}} and {{c2::async}}",
+    "{{c1::produces {{c2::the first Ada\n  Lovelace}}}} async",
+    "{{C1::paris}} {{c1::paris::HINT hint}} and a hint outside",
+    "{{c1::std::vector::hint async}} std::vector async",
+    "<b>{{c1::paris</b>::hint paris}} paris",
+    "\\(paris + async\\) paris \\[ async \\] async",
+    "[sound:paris.mp3] paris [anki:play:q:0] async",
+    "[latex]paris[/latex] paris [$]async[/$] async [$$]paris[/$$] async",
+    "<style>.paris { color: red }</style>paris <!-- paris -->async",
+    "paris, Paris and PARIS; asyncawait is plain",
+]
+PARITY_JS = """(function(entries, samples){
+    return samples.map(function(sample){
+        var box = document.createElement('div');
+        box.innerHTML = sample;
+        colorizeWords(box, buildWordMap(entries));
+        return box.innerHTML;
+    });
+})(%s, %s)"""
 # Focus the first field and select a word in it, the way a person does before "Set color group". Gives the selection.
 SELECT_WORD_JS = """(function(word){
     var found = null;
@@ -234,6 +263,17 @@ def scenario():
     yield phrases
     check("editor script: a phrase matches across newlines, non-breaking spaces and double spaces",
           phrases.value == PHRASE_EXPECTED, phrases.value)
+    parity_matcher = colorize.make_matcher({"groups": PARITY_GROUPS, "entries": PARITY_ENTRIES})
+    in_python = [colorize.colorize_html(sample, parity_matcher) for sample in PARITY_SAMPLES]
+    in_editor = kit.js_value(web, PARITY_JS % (json.dumps(PARITY_ENTRIES), json.dumps(PARITY_SAMPLES)),
+                             "the editor script to colour the parity samples")
+    yield in_editor
+    check("parity: the samples hold what they should (hints and syntax plain, the words around them coloured)",
+          "::which paris}}" in in_python[0] and ">async</span>" in in_python[0] and ">paris</span>" in in_python[9]
+          and "[sound:paris.mp3]" in in_python[6], in_python)
+    differing = [(sample, py, js) for sample, py, js in zip(PARITY_SAMPLES, in_python, in_editor.value) if py != js]
+    check("parity: the editor script and colorize.py give the same HTML (cloze, MathJax, tags, style, comments)",
+          not differing, json.dumps(differing, indent=1))
     check("editor: no inline style in the field", "style=" not in editor_html)
     got = {(group, color) for group, color, _weight in spans.value}
     check("editor: spans render in their group's colour", bool(got) and all(color == rgb[group] for group, color in got), spans.value)

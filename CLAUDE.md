@@ -12,7 +12,9 @@ from Marc Schubert's AnkiWeb "ColorCoding" (no upstream licence — see `NOTICE`
   stylesheet (`sync_stylesheet`, `ensure_stylesheet_import`) and the bulk/deck-wise colouring (`run_bulk`).
 - `colorize.py` — the Anki-free logic: HTML-aware word wrapping (`colorize_html`, `strip_html`), `build_css`, the
   `@import` helpers, `deck_in_scope`. Unit-tested; keep it free of `aqt`/`anki` imports. Its matching rules mirror
-  `changer_static.js` (which does the same on the editor's live DOM): change one, change the other. Matching is
+  `changer_static.js` (which does the same on the editor's live DOM): change one, change the other. That covers the protected text too (cloze
+  syntax and hints, MathJax, `[sound:]`/`[anki:]`/`[latex]`/`[$]`, style/script contents: `_PROTECTED` there,
+  `protectedPattern` in the JS); `tools/integration_driver.py` runs the same samples through both and compares. Matching is
   smart-case (`is_case_sensitive`): a word with an uppercase letter is exact, an all-lowercase one ignores case; words are
   keyed as written, never lower-cased. `changer_static.js` is re-evaluated on every run: no top-level `const`/`let`.
 - `palette.py` — Anki-free colour-suggestion maths: cosine distances, the travelling-salesman tour (exact ≤ 12 groups, 2-opt
