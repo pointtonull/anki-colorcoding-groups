@@ -1,6 +1,6 @@
 # Current
 
-- [ ] Reorganize: Embedding cache so re-running it, or re-running Suggest Colours does not re-embed unchanged words
+- [-] Reorganize: Embedding cache so re-running it, or re-running Suggest Colours does not re-embed unchanged words
 - [ ] Suggest colours: make it idempotent, so repeated runs don't produce different colours for the same group
 - [ ] Reorganize: make it idempotent, so repeated runs on the same vocabulary produce stable group assignments
 - [ ] Reorganize: propose a new group for clusters of ungrouped words that fit no existing group

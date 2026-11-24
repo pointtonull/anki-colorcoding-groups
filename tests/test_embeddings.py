@@ -2,6 +2,7 @@ import contextlib
 import json
 import os
 import sys
+import tempfile
 import threading
 import time
 import unittest
@@ -306,6 +307,213 @@ class EntryTextTests(unittest.TestCase):
 
     def test_no_entries(self):
         self.assertEqual(embeddings.entry_texts([]), ([], []))
+
+
+class CacheTests(unittest.TestCase):
+    """Asking again for what was already embedded must cost nothing, and must never change an answer."""
+
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.path = os.path.join(folder.name, "user_files", embeddings.CACHE_FILE)  # the folder does not exist yet
+        self.cache = embeddings.EmbeddingCache(self.path)
+
+    def ask(self, base, texts, model="m", **kwargs):
+        kwargs.setdefault("cache", self.cache)
+        return embeddings.request_embeddings_cached(texts, base, model, KEY, **kwargs)
+
+    def sent(self, received):
+        return [request.body["input"] for request in received]
+
+    def test_the_second_run_sends_nothing_and_gives_the_same_numbers(self):
+        texts = ["alpha", "be", "gamma ray"]
+        with serve(openai_reply) as (base, received):
+            first = self.ask(base, texts)
+            second = self.ask(base, texts)
+        self.assertEqual(self.sent(received), [texts])
+        self.assertEqual(first, second)
+        self.assertEqual(second, [vector_for(text) for text in texts])
+
+    def test_only_new_texts_are_sent_and_the_order_is_the_callers(self):
+        with serve(openai_reply) as (base, received):
+            self.ask(base, ["a", "bb"])
+            vectors = self.ask(base, ["ccc", "bb", "a", "dddd"])
+        self.assertEqual(self.sent(received), [["a", "bb"], ["ccc", "dddd"]])
+        self.assertEqual(vectors, [vector_for(text) for text in ("ccc", "bb", "a", "dddd")])
+
+    def test_a_repeated_text_is_sent_once_and_answered_for_each_place(self):
+        with serve(openai_reply) as (base, received):
+            vectors = self.ask(base, ["a", "bb", "a"])
+        self.assertEqual(self.sent(received), [["a", "bb"]])
+        self.assertEqual(vectors, [vector_for("a"), vector_for("bb"), vector_for("a")])
+
+    def test_another_model_or_another_endpoint_is_another_vector(self):
+        with serve(openai_reply) as (base, received), serve(openai_reply) as (other, other_received):
+            self.ask(base, ["a"], model="m")
+            self.ask(base, ["a"], model="other-model")
+            self.ask(other, ["a"], model="m")
+            self.ask(base, ["a"], model="m")
+        self.assertEqual(self.sent(received), [["a"], ["a"]])
+        self.assertEqual(self.sent(other_received), [["a"]])
+
+    def test_the_way_the_address_is_written_does_not_matter(self):
+        with serve(openai_reply) as (base, received):
+            self.ask(base, ["a"])
+            self.ask(base + "/", ["a"])
+            self.ask(base + "/embeddings", ["a"])
+        self.assertEqual(len(received), 1)
+
+    def test_the_api_key_does_not_matter_and_is_never_stored(self):
+        with serve(openai_reply) as (base, received):
+            self.ask(base, ["a"])
+            embeddings.request_embeddings_cached(["a"], base, "m", "another-key", cache=self.cache)
+        self.assertEqual(len(received), 1)
+        with open(self.path, "rb") as file:
+            self.assertNotIn(KEY.encode(), file.read())
+
+    def test_refresh_asks_for_everything_and_replaces_what_was_saved(self):
+        answers = iter([1.0, 2.0, 2.0])
+
+        def reply(request):
+            value = next(answers)
+            return 200, {"data": [{"index": i, "embedding": [value, 0.0]} for i, _ in enumerate(request.body["input"])]}, {}
+        with serve(reply) as (base, received):
+            self.assertEqual(self.ask(base, ["a"]), [[1.0, 0.0]])
+            self.assertEqual(self.ask(base, ["a"]), [[1.0, 0.0]])
+            self.assertEqual(self.ask(base, ["a"], refresh=True), [[2.0, 0.0]])
+            self.assertEqual(self.ask(base, ["a"]), [[2.0, 0.0]])
+        self.assertEqual(len(received), 2)
+
+    def test_a_run_that_fails_halfway_keeps_what_arrived(self):
+        failing = {"on": True}
+
+        def reply(request):
+            if failing["on"] and request.body["input"][0] == "c":
+                return 500, {"error": {"message": "overloaded"}}, {}
+            return openai_reply(request)
+        texts = ["a", "b", "c", "d"]
+        with serve(reply) as (base, received):
+            with self.assertRaises(embeddings.EmbeddingError):
+                self.ask(base, texts, batch_size=2)
+            failing["on"] = False
+            vectors = self.ask(base, texts, batch_size=2)
+        self.assertEqual(self.sent(received), [["a", "b"], ["c", "d"], ["c", "d"]])
+        self.assertEqual(vectors, [vector_for(text) for text in texts])
+
+    def test_fresh_vectors_are_rounded_like_saved_ones(self):
+        """0.1 is not a float32: if only the saved ones were rounded, run 2 would differ from run 1 in the last digits."""
+        def reply(request):
+            return 200, {"data": [{"index": i, "embedding": [0.1, 1 / 3]} for i, _ in enumerate(request.body["input"])]}, {}
+        with serve(reply) as (base, _):
+            first = self.ask(base, ["a"])
+            second = self.ask(base, ["a"])
+            without_cache = self.ask(base, ["a"], cache=None)
+        self.assertEqual(first, second)
+        self.assertEqual(first, without_cache)
+        self.assertNotEqual(first[0][0], 0.1)
+        self.assertAlmostEqual(first[0][0], 0.1, places=7)
+
+    def test_a_model_replaced_by_one_of_another_size_does_not_mix_old_and_new(self):
+        size = {"n": 3}
+
+        def reply(request):
+            return 200, {"data": [{"index": i, "embedding": [float(len(t))] * size["n"]}
+                                  for i, t in enumerate(request.body["input"])]}, {}
+        with serve(reply) as (base, received):
+            self.ask(base, ["a", "bb"])
+            size["n"] = 5
+            vectors = self.ask(base, ["a", "bb", "ccc"])
+            again = self.ask(base, ["a", "bb", "ccc"])
+        self.assertEqual({len(vector) for vector in vectors}, {5})
+        self.assertEqual(vectors, [[1.0] * 5, [2.0] * 5, [3.0] * 5])
+        self.assertEqual(again, vectors)
+        self.assertEqual(self.sent(received), [["a", "bb"], ["ccc"], ["a", "bb"]])  # the old ones were asked for again
+
+    def test_progress_counts_the_saved_texts_as_done(self):
+        seen = []
+        with serve(openai_reply) as (base, _):
+            self.ask(base, ["a", "b"])
+            self.ask(base, ["a", "b", "c", "d", "e"], batch_size=2, progress=lambda done, total: seen.append((done, total)))
+        self.assertEqual(seen, [(2, 5), (4, 5), (5, 5)])
+
+    def test_nothing_to_embed_touches_nothing(self):
+        self.assertEqual(embeddings.request_embeddings_cached([], "http://127.0.0.1:1/v1", "m", cache=self.cache), [])
+        self.assertFalse(os.path.exists(self.path))
+
+    def test_without_a_cache_it_is_a_plain_request(self):
+        with serve(openai_reply) as (base, received):
+            self.ask(base, ["a"], cache=None)
+            self.ask(base, ["a"], cache=None)
+        self.assertEqual(len(received), 2)
+
+    def test_the_failures_of_a_plain_request_are_the_same(self):
+        with self.assertRaises(embeddings.EmbeddingError):
+            self.ask("ftp://nope", ["a"])
+        with self.assertRaises(embeddings.EmbeddingError):
+            self.ask("http://127.0.0.1:1/v1", ["a"], model="")
+
+    def test_uncached_texts_are_what_would_be_sent(self):
+        with serve(openai_reply) as (base, _):
+            self.ask(base, ["a", "b"])
+        self.assertEqual(embeddings.uncached_texts(["b", "c", "a", "c"], base, "m", self.cache), ["c"])
+        self.assertEqual(embeddings.uncached_texts(["b", "c", "a", "c"], base, "m", self.cache, refresh=True),
+                         ["b", "c", "a"])
+        self.assertEqual(embeddings.uncached_texts(["b", "b"], base, "m", None), ["b"])
+        self.assertEqual(embeddings.uncached_texts(["b"], base, "other", self.cache), ["b"])
+
+    def test_the_file_is_readable_by_this_user_only(self):
+        if os.name != "posix":
+            self.skipTest("POSIX permissions")
+        self.cache.put("scope", {"word": [1.0]})
+        self.assertEqual(os.stat(self.path).st_mode & 0o777, 0o600)
+
+    def test_a_file_that_is_not_a_database_is_replaced(self):
+        os.makedirs(os.path.dirname(self.path))
+        with open(self.path, "wb") as file:
+            file.write(b"this is not a database" * 100)
+        self.assertEqual(self.cache.known("scope"), set())
+        self.cache.put("scope", {"word": [1.0, 2.0]})
+        self.assertEqual(self.cache.get("scope", ["word"]), {"word": [1.0, 2.0]})
+
+    def test_a_cache_that_cannot_be_used_never_stops_a_request(self):
+        os.makedirs(self.path)  # a folder where the file should be: SQLite cannot open it
+        with serve(openai_reply) as (base, received):
+            vectors = self.ask(base, ["a"])
+            self.ask(base, ["a"])
+        self.assertEqual(vectors, [vector_for("a")])
+        self.assertEqual(len(received), 2)  # nothing was saved, so it asked again, and worked
+
+    def test_the_least_recently_used_go_first_when_the_file_is_too_big(self):
+        cache = embeddings.EmbeddingCache(self.path, max_bytes=36)  # three vectors of three float32
+        for text in ("a", "b", "c"):
+            cache.put("s", {text: [1.0, 2.0, 3.0]})
+        cache.get("s", ["a"])  # a is used again: b is now the oldest
+        cache.put("s", {"d": [1.0, 2.0, 3.0]})
+        self.assertEqual(cache.known("s"), {"a", "d"})
+
+    def test_forget_one_scope_or_all(self):
+        self.cache.put("one", {"a": [1.0]})
+        self.cache.put("two", {"a": [1.0]})
+        self.cache.forget("one")
+        self.assertEqual((self.cache.known("one"), self.cache.known("two")), (set(), {"a"}))
+        self.cache.forget()
+        self.assertEqual(self.cache.known("two"), set())
+
+    def test_it_works_from_another_thread_than_the_one_that_made_it(self):
+        self.cache.put("s", {"a": [1.0]})
+        results = []
+        worker = threading.Thread(target=lambda: results.append((self.cache.get("s", ["a"]), self.cache.put("s", {"b": [2.0]}))))
+        worker.start()
+        worker.join()
+        self.assertEqual(results[0][0], {"a": [1.0]})
+        self.assertEqual(self.cache.known("s"), {"a", "b"})
+
+    def test_a_long_list_of_texts_is_looked_up_in_pieces(self):
+        texts = [f"word {i}" for i in range(1200)]  # more than SQLite's older limit of 999 values in one query
+        self.cache.put("s", {text: [float(i)] for i, text in enumerate(texts)})
+        found = self.cache.get("s", texts)
+        self.assertEqual(len(found), 1200)
+        self.assertEqual(found["word 1199"], [1199.0])
 
 
 if __name__ == "__main__":

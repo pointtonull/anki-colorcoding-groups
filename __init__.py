@@ -688,11 +688,19 @@ def suggestion_lightness():
         return palette.LIGHTNESS_DARK
 
 
-def compute_color_suggestions(texts, provider, lightness):
+def embedding_cache():
+    """The embeddings already received (user_files/embedding_cache.db), so that running Suggest Colors or Reorganize
+    again only asks the service about new or changed texts. The file holds the user's words: it is git-ignored and
+    never packaged, like settings.json."""
+    return embeddings.EmbeddingCache(os.path.join(addon_folder, "user_files", embeddings.CACHE_FILE))
+
+
+def compute_color_suggestions(texts, provider, lightness, refresh=False):
     """[(group name, '#rrggbb')] in colour-wheel order. Network and maths, no Qt: it runs in a background thread.
-    `texts` is [(name, text sent)] from embeddings.group_texts."""
-    vectors = embeddings.request_embeddings([text for _, text in texts], provider["baseUrl"], provider["model"],
-                                            provider["apiKey"])
+    `texts` is [(name, text sent)] from embeddings.group_texts; those the cache holds are not sent (all of them are
+    with `refresh`)."""
+    vectors = embeddings.request_embeddings_cached([text for _, text in texts], provider["baseUrl"], provider["model"],
+                                                   provider["apiKey"], cache=embedding_cache(), refresh=refresh)
     order, colours = palette.suggest_palette(vectors, lightness)
     return [(texts[i][0], colours[i]) for i in order]
 
@@ -706,13 +714,15 @@ def _report_progress(done, total):
         pass
 
 
-def compute_reorganization(entries, labels, provider):
+def compute_reorganization(entries, labels, provider, refresh=False):
     """Every recommendation (at the most lenient level; the dialog filters) for `entries`, whose groups are `labels`
-    ("" for none). Network and maths, no Qt: it runs in a background thread. Only the words are sent."""
+    ("" for none). Network and maths, no Qt: it runs in a background thread. Only the words are sent, and only those
+    the cache does not hold (all of them with `refresh`)."""
     texts, index = embeddings.entry_texts(entries)
-    vectors = embeddings.request_embeddings(texts, provider["baseUrl"], provider["model"], provider["apiKey"],
-                                            timeout=embeddings.WORD_TIMEOUT_S, batch_size=embeddings.WORD_BATCH_SIZE,
-                                            progress=_report_progress)
+    vectors = embeddings.request_embeddings_cached(texts, provider["baseUrl"], provider["model"], provider["apiKey"],
+                                                   cache=embedding_cache(), refresh=refresh,
+                                                   timeout=embeddings.WORD_TIMEOUT_S,
+                                                   batch_size=embeddings.WORD_BATCH_SIZE, progress=_report_progress)
     return regroup.analyse(labels, [vectors[i] if i is not None else None for i in index], regroup.LENIENT)
 
 
@@ -771,6 +781,13 @@ class _EmbeddingServiceMixin:
         self.providerCombo.currentIndexChanged.connect(self._switch_provider)
         self.addressEdit.textChanged.connect(self._update_privacy)
 
+        self.refreshCheck = QCheckBox("Ask the service again for everything (ignore the embeddings saved earlier)")
+        self.refreshCheck.setToolTip(
+            "What a service and model already embedded is kept on this computer (user_files/embedding_cache.db), so "
+            "pressing the button again only asks about new or changed texts. Tick this after the model behind a name "
+            "was updated. It applies to the next run only.")
+        layout.addWidget(self.refreshCheck)
+
         self.privacyLabel = QLabel()
         self.privacyLabel.setWordWrap(True)
         layout.addWidget(self.privacyLabel)
@@ -819,6 +836,26 @@ class _EmbeddingServiceMixin:
     def _status(self, text, error=False):
         self.statusLabel.setStyleSheet("color: #d9534f;" if error else "")
         self.statusLabel.setText(text)
+
+    def _texts_to_send(self, texts, provider):
+        """The distinct `texts` the request would really send: not the ones this service and model already embedded
+        (see embedding_cache), unless "ask again for everything" is ticked."""
+        return embeddings.uncached_texts(texts, provider["baseUrl"], provider["model"], embedding_cache(),
+                                         self.refreshCheck.isChecked())
+
+    def _asking_status(self, total, to_send, what):
+        """The status while the request runs: says how much of the work is already saved on this computer."""
+        if not to_send:
+            return "Using the embeddings saved earlier; nothing is sent…"
+        if len(to_send) < total:
+            return (f"Asking the embedding service for {len(to_send)} of {total} {what} "
+                    f"(the others were embedded before)…")
+        return "Asking the embedding service…"
+
+    @staticmethod
+    def _saved_note(total, to_send):
+        """A sentence for the confirmation: how many are not sent because they were embedded before ('' if none)."""
+        return f"\n\n({total - len(to_send)} more were embedded before and are not sent again.)" if len(to_send) < total else ""
 
     def _save_service(self):
         settings = read_settings()
@@ -908,8 +945,8 @@ class SuggestColorsDialog(_EmbeddingServiceMixin, QDialog):
         self.setLayout(layout)
 
     def _sends_text(self, host):
-        return (f"Pressing Suggest sends {len(self.texts)} group names and up to {embeddings.MAX_WORDS_PER_GROUP} "
-                f"of their words each to {host}.")
+        return (f"Pressing Suggest sends up to {len(self.texts)} group names and up to {embeddings.MAX_WORDS_PER_GROUP} "
+                f"of their words each to {host} (not the ones it embedded before).")
 
     def _set_busy(self, busy):
         self.btnSuggest.setEnabled(not busy)
@@ -923,16 +960,18 @@ class SuggestColorsDialog(_EmbeddingServiceMixin, QDialog):
         provider = self._checked_provider()
         if provider is None:
             return
-        if embeddings.sends_off_this_computer(provider["baseUrl"]):
-            preview = "\n".join(text for _, text in self.texts[:6]) + ("\n…" if len(self.texts) > 6 else "")
-            if not askUser(f"Send these {len(self.texts)} group descriptions to {embeddings.host_of(provider['baseUrl'])}?"
-                           f"\n\n{preview}", parent=self, title="Suggest Colors"):
+        to_send = self._texts_to_send([text for _, text in self.texts], provider)
+        if to_send and embeddings.sends_off_this_computer(provider["baseUrl"]):
+            preview = "\n".join(to_send[:6]) + ("\n…" if len(to_send) > 6 else "")
+            if not askUser(f"Send these {len(to_send)} group descriptions to {embeddings.host_of(provider['baseUrl'])}?"
+                           f"\n\n{preview}{self._saved_note(len(self.texts), to_send)}", parent=self,
+                           title="Suggest Colors"):
                 return
         self._save_service()
         self._set_busy(True)
-        self._status("Asking the embedding service…")
-        texts, lightness = self.texts, suggestion_lightness()
-        QueryOp(parent=self, op=lambda _col: compute_color_suggestions(texts, provider, lightness),
+        self._status(self._asking_status(len(self.texts), to_send, "group descriptions"))
+        texts, lightness, refresh = self.texts, suggestion_lightness(), self.refreshCheck.isChecked()
+        QueryOp(parent=self, op=lambda _col: compute_color_suggestions(texts, provider, lightness, refresh),
                 success=self._on_suggested).failure(self._on_failed).with_progress(
             "Asking the embedding service…").run_in_background()
 
@@ -940,6 +979,7 @@ class SuggestColorsDialog(_EmbeddingServiceMixin, QDialog):
         if self._closed:
             return
         self._set_busy(False)
+        self.refreshCheck.setChecked(False)  # asking again for everything is for one run
         self.suggested = suggested
         self.checks = {}
         self.table.setRowCount(len(suggested))
@@ -1033,8 +1073,8 @@ class ReorganizeGroupsDialog(_EmbeddingServiceMixin, QDialog):
         self.setLayout(layout)
 
     def _sends_text(self, host):
-        return (f"Pressing Analyse sends all {len(self.texts)} distinct words to {host}: only the words, no group "
-                f"names and no notes.")
+        return (f"Pressing Analyse sends up to {len(self.texts)} distinct words to {host} (not the ones it embedded "
+                f"before): only the words, no group names and no notes.")
 
     def _set_busy(self, busy):
         self.btnAnalyse.setEnabled(not busy)
@@ -1048,17 +1088,18 @@ class ReorganizeGroupsDialog(_EmbeddingServiceMixin, QDialog):
         provider = self._checked_provider()
         if provider is None:
             return
-        if embeddings.sends_off_this_computer(provider["baseUrl"]):
-            preview = ", ".join(self.texts[:8]) + (", …" if len(self.texts) > 8 else "")
-            if not askUser(f"Send these {len(self.texts)} words to {embeddings.host_of(provider['baseUrl'])}?\n\n"
-                           f"Only the words are sent: no group names, no notes.\n\n{preview}", parent=self,
-                           title="Reorganize Groups"):
+        to_send = self._texts_to_send(self.texts, provider)
+        if to_send and embeddings.sends_off_this_computer(provider["baseUrl"]):
+            preview = ", ".join(to_send[:8]) + (", …" if len(to_send) > 8 else "")
+            if not askUser(f"Send these {len(to_send)} words to {embeddings.host_of(provider['baseUrl'])}?\n\n"
+                           f"Only the words are sent: no group names, no notes.\n\n{preview}"
+                           f"{self._saved_note(len(self.texts), to_send)}", parent=self, title="Reorganize Groups"):
                 return
         self._save_service()
         self._set_busy(True)
-        self._status("Asking the embedding service…")
-        entries, labels = self.entries, self.labels
-        QueryOp(parent=self, op=lambda _col: compute_reorganization(entries, labels, provider),
+        self._status(self._asking_status(len(self.texts), to_send, "words"))
+        entries, labels, refresh = self.entries, self.labels, self.refreshCheck.isChecked()
+        QueryOp(parent=self, op=lambda _col: compute_reorganization(entries, labels, provider, refresh),
                 success=self._on_analysed).failure(self._on_failed).with_progress(
             "Embedding the words…").run_in_background()
 
@@ -1066,6 +1107,7 @@ class ReorganizeGroupsDialog(_EmbeddingServiceMixin, QDialog):
         if self._closed:
             return
         self._set_busy(False)
+        self.refreshCheck.setChecked(False)  # asking again for everything is for one run
         self.recommendations = recommendations
         self.analysed = True
         self._rows, self._remembered = [], {}  # a new analysis: nothing carries over from the last one

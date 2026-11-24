@@ -40,7 +40,7 @@ TOPICS = {
 }
 WORD_TOPIC = {}
 for _topic, _words in {
-    "city": "Paris London Kyoto Lima Oslo",
+    "city": "Paris London Kyoto Lima Oslo Rome",  # Rome is in no demo vocabulary: the checks add it as a new word
     "country": "France Japan Peru Norway",
     "medicine": "flu fever cough rash migraine",
     "code": "async await lambda yield",

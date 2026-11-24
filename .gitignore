@@ -1,6 +1,7 @@
 # Personal data written by the add-on at runtime
 user_files/config.json
 user_files/settings.json
+user_files/embedding_cache.db*
 
 __pycache__/
 *.pyc

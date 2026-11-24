@@ -135,7 +135,8 @@ class PackageCheckTests(unittest.TestCase):
 
     def test_personal_and_dev_files_are_flagged(self):
         files = dict(GOOD_FILES)
-        leaks = ["user_files/config.json", "user_files/settings.json", "meta.json", "CLAUDE.md", "DESCRIPTION.md",
+        leaks = ["user_files/config.json", "user_files/settings.json", "user_files/embedding_cache.db",
+                 "user_files/embedding_cache.db-journal", "meta.json", "CLAUDE.md", "DESCRIPTION.md",
                  "justfile", "tools/x.py", "tests/t.py", "docs/a.png", "__pycache__/a.pyc", ".gitignore", ".DS_Store",
                  "sub/__pycache__/b.pyc"]
         files.update({name: b"" for name in leaks})

@@ -5,15 +5,21 @@ Anki-free and standard library only. One client covers OpenAI and Ollama (which 
 `http://localhost:11434/v1`), plus anything else that speaks it (LM Studio, llama.cpp, vLLM, Azure/OpenRouter-style
 gateways...).
 
-Nothing here runs on its own: embeddings are requested only when the user asks. What is sent is exactly
-`group_texts()` for colour suggestions (each group's name and a few of its words) and exactly `entry_texts()` for
+Nothing here runs on its own: embeddings are requested only when the user asks. What is sent is at most
+`group_texts()` for colour suggestions (each group's name and a few of its words) and at most `entry_texts()` for
 reorganising (every distinct word of the vocabulary, nothing else: no group names, no notes). The user is told which
-before anything leaves the computer.
+before anything leaves the computer. "At most": a text this service and model already embedded is answered from
+`EmbeddingCache` (a file on this computer) instead of being sent again, so only new or changed texts travel.
 """
+import array
+import contextlib
 import ipaddress
 import json
+import os
 import socket
+import sqlite3
 import ssl
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -27,6 +33,8 @@ TIMEOUT_S = 60
 WORD_BATCH_SIZE = 32
 WORD_TIMEOUT_S = 120
 MAX_ENTRY_CHARS = 120  # a phrase ("fold in the egg whites") is kept whole, a pasted paragraph is not
+CACHE_FILE = "embedding_cache.db"  # in user_files/: it holds the user's words, so it is git-ignored and never packaged
+CACHE_MAX_BYTES = 128 * 1024 * 1024  # of vectors: past it the least recently used are dropped (4096 numbers = 16 KB)
 
 PROVIDERS = {
     "openai": {"label": "OpenAI", "baseUrl": "https://api.openai.com/v1", "model": "text-embedding-3-small"},
@@ -173,6 +181,161 @@ def request_embeddings(texts, base_url, model, api_key="", timeout=TIMEOUT_S, op
         if progress is not None:
             progress(len(vectors), len(texts))
     return vectors
+
+
+# --- the cache of what was already embedded ---------------------------------------------------------------------------
+
+def cache_scope(base_url, model):
+    """What a saved embedding belongs to: the endpoint (however its address was written) and the model, never the API
+    key. The same text embedded by another endpoint or model is another vector."""
+    return f"{endpoint_url(base_url)}\n{(model or '').strip()}"
+
+
+def _float32(vector):
+    """The vector with every number rounded to float32, which is how the cache keeps them. Fresh vectors are rounded
+    too, so a second run sees exactly the numbers the first one used, cached or not."""
+    return array.array("f", vector).tolist()
+
+
+def _chunks(items, size):
+    for start in range(0, len(items), size):
+        yield items[start:start + size]
+
+
+class EmbeddingCache:
+    """The embeddings already received, in one small SQLite file (standard library): (scope, text) -> vector, the
+    vector as float32. It holds the user's words, so the file is readable by this user only.
+
+    The cache is an optimisation and never a reason to fail: a file that cannot be opened or written makes every call
+    behave as if nothing were saved, and a file that is not a database (damaged, or something else) is replaced, as it
+    only held copies. Each call opens its own short-lived connection in the calling thread, so the dialog (main
+    thread) and the request (background thread) can both use one instance. The least recently used vectors are dropped
+    when the file grows past `max_bytes`."""
+
+    _SCHEMA = ("CREATE TABLE IF NOT EXISTS vectors (scope TEXT NOT NULL, text TEXT NOT NULL, vector BLOB NOT NULL, "
+               "used REAL NOT NULL, PRIMARY KEY (scope, text))")
+
+    def __init__(self, path, max_bytes=CACHE_MAX_BYTES):
+        self.path, self.max_bytes = path, max_bytes
+
+    def _run(self, work, default):
+        """work(connection) in one transaction, or `default` when the file cannot be used."""
+        for attempt in (0, 1):
+            try:
+                os.makedirs(os.path.dirname(self.path) or ".", exist_ok=True)
+                db = sqlite3.connect(self.path, timeout=10)
+                try:
+                    db.execute(self._SCHEMA)
+                    with db:
+                        result = work(db)
+                finally:
+                    db.close()
+                with contextlib.suppress(OSError):
+                    os.chmod(self.path, 0o600)
+                return result
+            except sqlite3.OperationalError:  # locked, read-only, no such folder...: go without
+                return default
+            except sqlite3.DatabaseError:  # not a database, or damaged: start again, once
+                if attempt:
+                    return default
+                with contextlib.suppress(OSError):
+                    os.remove(self.path)
+            except OSError:
+                return default
+        return default
+
+    def known(self, scope):
+        """The set of texts saved for `scope`. Only the texts are read, not the vectors."""
+        return self._run(lambda db: {row[0] for row in db.execute("SELECT text FROM vectors WHERE scope = ?", (scope,))},
+                         set())
+
+    def get(self, scope, texts):
+        """{text: vector} for the saved ones among `texts`, which count as just used."""
+        def work(db):
+            found, now = {}, time.time()
+            for chunk in _chunks(list(texts), 400):
+                marks = ",".join("?" * len(chunk))
+                for text, blob in db.execute(f"SELECT text, vector FROM vectors WHERE scope = ? AND text IN ({marks})",
+                                             (scope, *chunk)):
+                    vector = array.array("f")
+                    try:
+                        vector.frombytes(blob)
+                    except ValueError:  # not a whole number of floats: treat it as not saved
+                        continue
+                    found[text] = vector.tolist()
+                db.execute(f"UPDATE vectors SET used = ? WHERE scope = ? AND text IN ({marks})", (now, scope, *chunk))
+            return found
+        return self._run(work, {})
+
+    def put(self, scope, vectors):
+        """Save {text: vector} (replacing what was there), then drop the least recently used past the size limit."""
+        def work(db):
+            now = time.time()
+            db.executemany("INSERT OR REPLACE INTO vectors (scope, text, vector, used) VALUES (?, ?, ?, ?)",
+                           [(scope, text, array.array("f", vector).tobytes(), now) for text, vector in vectors.items()])
+            total = db.execute("SELECT COALESCE(SUM(LENGTH(vector)), 0) FROM vectors").fetchone()[0]
+            if total > self.max_bytes:
+                for rowid, size in db.execute("SELECT rowid, LENGTH(vector) FROM vectors ORDER BY used, rowid").fetchall():
+                    if total <= self.max_bytes * 0.9:
+                        break
+                    db.execute("DELETE FROM vectors WHERE rowid = ?", (rowid,))
+                    total -= size
+        self._run(work, None)
+
+    def forget(self, scope=None):
+        """Drop what is saved for `scope`, or everything."""
+        if scope is None:
+            self._run(lambda db: db.execute("DELETE FROM vectors"), None)
+        else:
+            self._run(lambda db: db.execute("DELETE FROM vectors WHERE scope = ?", (scope,)), None)
+
+
+def uncached_texts(texts, base_url, model, cache, refresh=False):
+    """The distinct `texts` a request would send: the ones the cache does not have for this endpoint and model (all of
+    them with `refresh`, or without a cache). What the user is told before anything leaves the computer."""
+    distinct = list(dict.fromkeys(texts))
+    if cache is None or refresh:
+        return distinct
+    saved = cache.known(cache_scope(base_url, model))
+    return [text for text in distinct if text not in saved]
+
+
+def request_embeddings_cached(texts, base_url, model, api_key="", cache=None, refresh=False, progress=None,
+                              batch_size=BATCH_SIZE, **options):
+    """One vector per text, in order, like `request_embeddings`, but a text `cache` already holds for this endpoint
+    and model is not asked for again (`refresh` asks for everything and overwrites what was saved). Every batch is
+    saved as it arrives, so a run that fails halfway keeps its first half. Without a cache this still rounds the
+    vectors to float32, so results do not depend on whether anything was cached. `progress(done, total)` counts the
+    saved texts as done; `options` are the other arguments of `request_embeddings` (timeout, opener)."""
+    if not texts:
+        return []
+    scope = cache_scope(base_url, model)
+    distinct = list(dict.fromkeys(texts))
+    saved = cache.get(scope, distinct) if cache is not None and not refresh else {}
+    if len({len(vector) for vector in saved.values()}) > 1:  # sizes that disagree: it was not one model
+        saved = {}
+    pending = [text for text in distinct if text not in saved]
+    fresh, width, batch_size = {}, None, max(1, int(batch_size))
+    if progress is not None and saved:
+        progress(len(saved), len(distinct))
+    while pending:
+        chunk, pending = pending[:batch_size], pending[batch_size:]
+        vectors = [_float32(vector) for vector in request_embeddings(chunk, base_url, model, api_key,
+                                                                     batch_size=len(chunk), **options)]
+        if width is not None and len(vectors[0]) != width:
+            raise EmbeddingError(f"{host_of(base_url)} returned embeddings of different sizes.")
+        width = len(vectors[0])
+        if saved and len(next(iter(saved.values()))) != width:  # the model behind this name was replaced: ask for all
+            if cache is not None:
+                cache.forget(scope)
+            pending, saved = list(saved) + pending, {}
+        fresh.update(zip(chunk, vectors))
+        if cache is not None:
+            cache.put(scope, dict(zip(chunk, vectors)))
+        if progress is not None:
+            progress(len(saved) + len(fresh), len(distinct))
+    found = {**saved, **fresh}
+    return [found[text] for text in texts]
 
 
 def group_texts(groups, entries, max_words=MAX_WORDS_PER_GROUP):

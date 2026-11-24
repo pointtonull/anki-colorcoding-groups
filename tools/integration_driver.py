@@ -491,7 +491,53 @@ def scenario():
           again.modelEdit.text(), again.keyEdit.text()) == ("custom", base_url, "fake-model", "sk-fake-123"))
     again.close()
 
+    kit.step("suggest: what was already embedded is not asked for again")
+    sent_before, shown = len(fake.requests), list(dialog.suggested)
+    dialog.suggest()
+    yield kit.wait(lambda: dialog.btnSuggest.isEnabled(), "the repeated suggestion to finish", 20000)
+    check("suggest cache: pressing Suggest again sends nothing and gives the very same colours",
+          len(fake.requests) == sent_before and dialog.suggested == shown, (len(fake.requests), sent_before))
+    moved = [dict(entry, word="Lisbon") if entry["word"] == "Paris" else entry for entry in entries]
+    changed = cc.SuggestColorsDialog(groups, moved)  # one group's words changed: only its description is new
+    changed.show()
+    yield kit.wait(lambda: kit.exposed(changed), "the second Suggest Colors dialog to appear on screen")
+    changed.suggest()
+    yield kit.wait(lambda: changed.btnSuggest.isEnabled() and len(fake.requests) > sent_before, "the changed request", 20000)
+    inputs = [request["body"]["input"] for request in fake.requests[sent_before:]]
+    check("suggest cache: a changed group sends only its own description", inputs == [["Places: Lisbon"]], str(inputs))
+    changed.close()
+    sent_before = len(fake.requests)
+    dialog.refreshCheck.setChecked(True)
+    dialog.suggest()
+    yield kit.wait(lambda: dialog.btnSuggest.isEnabled() and len(fake.requests) > sent_before, "the refreshed request", 20000)
+    inputs = [request["body"]["input"] for request in fake.requests[sent_before:]]
+    check("suggest cache: asking again for everything sends every description, once, and is for one run only",
+          inputs == [["Cities: London", "Code: async", "People: Ada", "Places: Paris", "Scientists: Turing"]]
+          and not dialog.refreshCheck.isChecked(), str(inputs))
+
+    kit.step("suggest cache: the confirmation lists only what would really be sent")
+    remote = "https://embeddings.invalid/v1"  # never resolves: a bug here fails fast instead of reaching a real service
+    remote_scope = cc.embeddings.cache_scope(remote, "fake-model")
+    texts_here = ["Cities: London", "Code: async", "People: Ada", "Places: Paris", "Scientists: Turing"]
+    cc.embedding_cache().put(remote_scope, {text: fake_embeddings.vector_for(text) for text in texts_here[1:]})
+    asked = []
+    cc.askUser = lambda text, *args, **kwargs: (asked.append(text), False)[1]  # declines: sends nothing
+    dialog.addressEdit.setText(remote)
+    dialog.suggest()
+    check("suggest cache: only the description that is not saved is listed, and the others are counted",
+          len(asked) == 1 and "Send these 1 group descriptions" in asked[0] and "Cities: London" in asked[0]
+          and "Code: async" not in asked[0] and "4 more were embedded before" in asked[0], str(asked))
+    asked.clear()
+    cc.embedding_cache().put(remote_scope, {"Cities: London": fake_embeddings.vector_for("Cities: London")})
+    dialog.suggest()  # everything is saved now: nothing would leave the computer, so nothing is asked
+    yield kit.wait(lambda: dialog.btnSuggest.isEnabled(), "the offline suggestion", 20000)
+    check("suggest cache: when everything is saved there is nothing to confirm and no request",
+          asked == [] and dialog.suggested == shown, str(asked))
+    dialog.addressEdit.setText(base_url)
+    cc.askUser = lambda *args, **kwargs: True
+
     kit.step("suggest: failures say what is wrong")
+    dialog.refreshCheck.setChecked(True)  # everything is saved by now: ask the service for real
     fake.mode = "unauthorized"
     dialog.suggest()
     yield kit.wait(lambda: dialog.btnSuggest.isEnabled(), "the rejected request to come back", 20000)
@@ -518,6 +564,7 @@ def scenario():
     check("privacy: a service on this computer is not asked about", asked == [])
 
     fake.stop()
+    dialog.refreshCheck.setChecked(True)  # the answers are saved: only asking for real can find the service gone
     dialog.suggest()
     yield kit.wait(lambda: dialog.btnSuggest.isEnabled(), "the unreachable service to be reported", 20000)
     check("suggest: an unreachable service is reported", "Could not reach 127.0.0.1" in dialog.statusLabel.text(),
@@ -590,9 +637,9 @@ def scenario():
           sorted(tidy.texts) == world_words and len(world_words) == 33, len(tidy.texts))
     tidy.addressEdit.setText("https://api.example.com/v1")
     label = tidy.privacyLabel.text()
-    check("reorganize dialog: says all the words go, only the words, and where to",
-          "all 33 distinct words" in label and "api.example.com" in label and "only the words" in label
-          and "no group names" in label, label)
+    check("reorganize dialog: says up to all the words go, only the words, and where to",
+          "up to 33 distinct words" in label and "api.example.com" in label and "only the words" in label
+          and "no group names" in label and "not the ones it embedded before" in label, label)
     tidy.addressEdit.setText(base_url)
     check("reorganize dialog: a service on this computer is said to stay there", "stays on this computer" in tidy.privacyLabel.text(),
           tidy.privacyLabel.text())
@@ -634,6 +681,49 @@ def scenario():
     check("reorganize: the status counts what is listed and what is hidden",
           "1 more at a lower confidence" in tidy.statusLabel.text() and tidy.btnApply.text() == "Apply 4 changes",
           (tidy.statusLabel.text(), tidy.btnApply.text()))
+
+    kit.step("reorganize: what was already embedded is not asked for again")
+    sent_before, shown = len(fake.requests), listing(tidy)
+    tidy.analyse()
+    yield kit.wait(lambda: tidy.btnAnalyse.isEnabled(), "the repeated analysis to finish", 20000)
+    check("reorganize cache: analysing again sends nothing and lists the very same suggestions",
+          len(fake.requests) == sent_before and listing(tidy) == shown, str(len(fake.requests) - sent_before))
+    more = cc.ReorganizeGroupsDialog(world_groups, world_entries + [{"word": "Rome", "group": "Cities"}])
+    more.show()
+    yield kit.wait(lambda: kit.exposed(more), "the second Reorganize Groups dialog to appear on screen")
+    more.analyse()
+    yield kit.wait(lambda: more.analysed, "the analysis of the grown vocabulary", 20000)
+    inputs = [request["body"]["input"] for request in fake.requests[sent_before:]]
+    check("reorganize cache: a new word is the only thing sent", inputs == [["Rome"]], str(inputs))
+    more.close()
+
+    remote = "https://embeddings.invalid/v1"  # never resolves: a bug here fails fast instead of reaching a real service
+    remote_scope = cc.embeddings.cache_scope(remote, "fake-model")
+    cc.embedding_cache().put(remote_scope, {word: fake_embeddings.vector_for(word) for word in world_words if word != "Oslo"})
+    asked = []
+    cc.askUser = lambda text, *args, **kwargs: (asked.append(text), False)[1]  # declines: sends nothing
+    tidy.addressEdit.setText(remote)
+    tidy.analyse()
+    check("reorganize cache: the confirmation lists only the word that is not saved, and counts the others",
+          len(asked) == 1 and "Send these 1 words" in asked[0] and "Oslo" in asked[0] and "Paris" not in asked[0]
+          and "32 more were embedded before" in asked[0], str(asked))
+    asked.clear()
+    cc.embedding_cache().put(remote_scope, {"Oslo": fake_embeddings.vector_for("Oslo")})
+    tidy.analysed = False  # set again by the analysis below, which proves it ran
+    tidy.analyse()
+    yield kit.wait(lambda: tidy.analysed, "the analysis from the saved embeddings", 20000)
+    check("reorganize cache: with every word saved nothing is confirmed or sent, and the suggestions are the same",
+          asked == [] and listing(tidy) == shown, str(asked))
+    tidy.addressEdit.setText(base_url)
+    cc.askUser = lambda *args, **kwargs: True
+    sent_before = len(fake.requests)
+    tidy.refreshCheck.setChecked(True)
+    tidy.analyse()
+    yield kit.wait(lambda: tidy.btnAnalyse.isEnabled() and len(fake.requests) > sent_before, "the refreshed analysis", 20000)
+    inputs = [request["body"]["input"] for request in fake.requests[sent_before:]]
+    check("reorganize cache: asking again for everything sends every word once, and is for one run only",
+          sorted(text for batch in inputs for text in batch) == world_words and not tidy.refreshCheck.isChecked(),
+          str([len(batch) for batch in inputs]))
 
     sent_before = len(fake.requests)
     tidy.sensitivityCombo.setCurrentIndex(tidy.sensitivityCombo.findData(2))
@@ -684,6 +774,7 @@ def scenario():
     colours_again.close()
 
     kit.step("reorganize: failures say what is wrong")
+    tidy.refreshCheck.setChecked(True)  # the words are saved by now: only asking the service for real can be rejected
     fake.mode = "unauthorized"
     tidy.analyse()
     yield kit.wait(lambda: tidy.btnAnalyse.isEnabled(), "the rejected request to come back", 20000)
@@ -693,6 +784,7 @@ def scenario():
     check("reorganize: a failed analysis leaves what was listed", len(tidy._rows) == 4 and tidy.btnApply.isEnabled())
     fake.mode = "ok"
     fake.stop()
+    tidy.refreshCheck.setChecked(True)  # (still ticked: a failed run keeps it) saved answers would hide the missing service
     tidy.analyse()
     yield kit.wait(lambda: tidy.btnAnalyse.isEnabled(), "the unreachable service to be reported", 20000)
     check("reorganize: an unreachable service is reported", "Could not reach 127.0.0.1" in tidy.statusLabel.text(),

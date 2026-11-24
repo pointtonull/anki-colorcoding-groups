@@ -70,6 +70,7 @@ FOXMCP_CLIENT_DIR = Path(os.environ.get("FOXMCP_CLIENT_DIR") or Path.home() / "b
 FORBIDDEN_DIRS = ("docs/", "tools/", "tests/", ".git", ".claude", "__pycache__/")
 FORBIDDEN_NAMES = {"meta.json", "CLAUDE.md", DESCRIPTION_FILE, "justfile", "user_files/config.json",
                    "user_files/settings.json"}
+FORBIDDEN_PREFIXES = ("user_files/embedding_cache.db",)  # the user's words, embedded (and SQLite's -journal beside it)
 
 
 class ReleaseError(RuntimeError):
@@ -148,8 +149,8 @@ def package_problems(files):
     """What is wrong with a package ({name: bytes}); empty list: fine."""
     problems = []
     for name in sorted(files):
-        if name in FORBIDDEN_NAMES or name.endswith((".pyc", ".DS_Store")) or name.startswith(FORBIDDEN_DIRS) \
-                or "__pycache__" in name:
+        if name in FORBIDDEN_NAMES or name.endswith((".pyc", ".DS_Store")) \
+                or name.startswith(FORBIDDEN_DIRS + FORBIDDEN_PREFIXES) or "__pycache__" in name:
             problems.append(f"{name} must not be in the package")
     if "__init__.py" not in files or "manifest.json" not in files:
         problems.append("__init__.py and manifest.json must be at the root of the zip "
