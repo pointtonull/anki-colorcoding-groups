@@ -47,7 +47,8 @@ from Marc Schubert's AnkiWeb "ColorCoding" (no upstream licence — see `NOTICE`
   fake OpenAI-compatible server the drivers run in-process: no key, no network), `check_harness.py` (proves the harness
   fails fast and clean), `release_ankiweb.py` (the release script, see *Releasing to AnkiWeb*; unit-tested in
   `tests/test_release_ankiweb.py` against a fake FoxMCP). `DESCRIPTION.md` is the listing's description.
-  `docs/`, `tools/`, `tests/`, `DESCRIPTION.md`, `justfile` and this file are `export-ignore`d: the AnkiWeb package is
+  `docs/`, `tools/`, `tests/`, `DESCRIPTION.md`, `justfile`, `TODO.md` (the project's task list, managed with `s.todo`)
+  and this file are `export-ignore`d: the AnkiWeb package is
   `__init__.py`, `colorize.py`, `palette.py`, `embeddings.py`, `regroup.py`, `changer_static.js`, `manifest.json`, icon, README,
   LICENSE, NOTICE, `user_files/`.
 
