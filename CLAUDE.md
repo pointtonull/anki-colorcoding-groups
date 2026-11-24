@@ -22,7 +22,12 @@ from Marc Schubert's AnkiWeb "ColorCoding" (no upstream licence — see `NOTICE`
   (Anki ships no numpy). Unit-tested.
 - `embeddings.py` — Anki-free OpenAI-compatible `/embeddings` client (OpenAI, Ollama's `/v1`, anything alike), provider
   presets, `group_texts` (exactly what gets sent). Never sends a key over plain http to a remote host; the key is not in
-  any error message. Unit-tested against a real localhost HTTP server. The dialog using both is `SuggestColorsDialog`
+  any error message. Unit-tested against a real localhost HTTP server. `EmbeddingCache` + `request_embeddings_cached` are
+  the on-disk cache both dialogs go through (stdlib `sqlite3`, float32 blobs, key `(endpoint + model, text)`, LRU-pruned at
+  128 MB, one short-lived connection per call, a locked/corrupt file degrades to no cache): fresh vectors are rounded to
+  float32 too, so run 1 and run 2 see the same numbers; keep that when touching it (idempotency depends on it). The
+  `refreshCheck` box skips it for one run, so a driver step that needs a *real* request (401, unreachable) must tick it
+  first. The dialog using both is `SuggestColorsDialog`
   (`__init__.py`), opened from the group manager; the service lives under `colorSuggestions` in `settings.json`.
 - `regroup.py` — Anki-free "Reorganize groups" recommendations on unit vectors: move/assign (simplified silhouette), merge
   (centroid distance over the vocabulary's own yardstick), split (spherical 2-means), each with a level 0/1/2
@@ -109,7 +114,9 @@ Listed at https://ankiweb.net/shared/info/267803161 (code `267803161`, Carlos's 
 
 - **Never commit personal data.** `user_files/config.json` / `settings.json` are Carlos's real vocabulary
   and are git-ignored; keep it that way (`settings.json` can also hold an embedding-service API key: never print or
-  log it). Examples in the repo use invented words.
+  log it). Examples in the repo use invented words. `user_files/embedding_cache.db*` holds his real words and group names
+  as embeddings' keys: same treatment (git-ignored, refused by `release_ankiweb.py`'s package inspection, never read or
+  printed in a report).
 - Keep Marc Schubert's copyright lines in `__init__.py` and `changer_static.js`, and the credit in `README.md`/`NOTICE`.
 - Keep the span markup `<span class="ColorCoding" data-name data-group>`: existing Anki notes depend on it. Colours are no
   longer written into the span (`style=`): they come from the shared stylesheet. Notes from older versions still carry a

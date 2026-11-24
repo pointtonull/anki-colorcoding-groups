@@ -267,6 +267,14 @@ class GroupTextTests(unittest.TestCase):
         self.assertEqual(texts["People"], "People: word0, word1, word2")
         self.assertEqual(texts["cities"], "cities: " + "w" * embeddings.MAX_WORD_CHARS)
 
+    def test_a_big_group_keeps_the_same_text_when_a_word_is_added_after_the_cap(self):
+        # the embedding cache keys on this text: a big group must not miss it each time a word is added
+        entries = [{"word": f"word{i}", "group": "People"} for i in range(20)]
+        before = dict(embeddings.group_texts(self.GROUPS, entries))["People"]
+        after = dict(embeddings.group_texts(self.GROUPS, entries + [{"word": "late", "group": "People"}]))["People"]
+        self.assertEqual(before, "People: " + ", ".join(f"word{i}" for i in range(embeddings.MAX_WORDS_PER_GROUP)))
+        self.assertEqual(before, after)
+
     def test_the_order_does_not_depend_on_how_the_groups_were_stored(self):
         reversed_groups = dict(reversed(list(self.GROUPS.items())))
         self.assertEqual(embeddings.group_texts(self.GROUPS, self.ENTRIES),

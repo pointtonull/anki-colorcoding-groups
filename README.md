@@ -94,6 +94,14 @@ about to send and asks. Your notes are never sent. The service and the key are r
 `user_files/settings.json` (plain text, readable by your user only, never committed); an API key is never sent over
 plain `http` to a remote host.
 
+**Saved embeddings.** What the service answers is kept in `user_files/embedding_cache.db` (readable by your user only,
+never committed, never in the AnkiWeb package; it holds your words and group names, so treat it like `settings.json`,
+minus the key, which is never stored in it). Pressing *Suggest* or *Analyse* again asks the service only for the texts
+it has not embedded before with the same model and address, so a repeat run is instant, free and, if everything is
+saved, sends nothing (the confirmation lists only what would really be sent). Tick *Ask the service again for
+everything* to ignore the saved ones for one run, e.g. after the model behind the same name changed. The file stops
+growing at 128 MB (the least recently used are dropped); deleting it forgets everything.
+
 ## Reorganizing groups
 
 After some use it is hard to tell whether you have followed one grouping criterion. *Manage Groups… → Reorganize…*
