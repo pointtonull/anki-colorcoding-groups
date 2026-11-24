@@ -1,12 +1,15 @@
 # Current
 
-- [ ] Review the Reorganize groups feature (already auto-committed locally, 9 commits not pushed), push it, then release; reorganize-groups.png must be on main before the release script runs
+- [ ] Reorganize: Embedding cache so re-running it, or re-running Suggest Colours does not re-embed unchanged words
+- [ ] Suggest colours: make it idempotent, so repeated runs don't produce different colours for the same group
+- [ ] Reorganize: make it idempotent, so repeated runs on the same vocabulary produce stable group assignments
+- [ ] Reorganize: propose a new group for clusters of ungrouped words that fit no existing group
+- [ ] Reorganize: run it on the real vocabulary against local Ollama (output outside the repo) and re-check the thresholds beyond qwen3-embedding-8b
+- [ ] Reorganize: name new groups from a chat model instead of 'Mixed 2'
+- [ ] Reorganize: after applying a reorganization, offer to apply new schema on all decks
+- [ ] Reorganize: show a dry-run preview of proposed moves before applying
 
 # Backlog
 
-- [ ] Fix the popup screenshot captures (deck-menu.png black or clock overlay, context-menu.png black popup rectangles under macOS 27.2 / Anki 26.09.4) and make the not-blank check catch solid black regions
-- [ ] Run Reorganize on the real vocabulary against local Ollama (output outside the repo) and re-check the thresholds beyond qwen3-embedding-8b
-- [ ] Embedding cache so re-running Reorganize or Suggest Colors does not re-embed unchanged words
-- [ ] Reorganize: propose a new group for clusters of ungrouped words that fit no existing group
-- [ ] Reorganize: name new groups from a chat model instead of 'Mixed 2'
-- [ ] Helper to re-colour all notes after applying a reorganization
+- [ ] Fix the pop-up screenshot captures (deck-menu.png black or clock overlay, context-menu.png black pop-up rectangles under macOS 27.2 / Anki 26.09.4) and make the not-blank check catch solid black regions
+- [ ] Review the Reorganize groups feature (already auto-committed locally, 9 commits not pushed), push it, then release; reorganize-groups.png must be on main before the release script runs
