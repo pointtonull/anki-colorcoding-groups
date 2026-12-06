@@ -3,8 +3,8 @@
 ## Purpose
 
 Public Anki add-on (GitHub `pointtonull/anki-colorcoding-groups`) that colours words by group. Derived
-from Marc Schubert's AnkiWeb "ColorCoding" (no upstream licence — see `NOTICE`). Layers on the global
-`~/CLAUDE.md`.
+from Marc Schubert's AnkiWeb "ColorCoding" (no upstream licence — see `NOTICE`). A sub-project of
+`~/Documents/Projects/AnkiExtensions` (its `../CLAUDE.md` applies too); layers on the global `~/CLAUDE.md`.
 
 ## Layout
 
