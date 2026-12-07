@@ -23,6 +23,8 @@ project: anki-colorcoding-groups
 - [ ] palette.unused_color: two groups with the same colour make it return the opposite hue (a 0 gap counts as 360)
 - [ ] Harness: investigate two one-off flakes seen once each, not reproduced on rerun: check_in_anki 'Discard current input?' modal from AddCards in the editor step, and check_harness no-seed case opening the profile instead of the language picker
 - [ ] Automate: proj: support nested subprojects; proj list/open and ,mtt label routing only see direct children of Projects (AnkiExtensions/anki-colorcoding-groups)
+- [ ] CLAUDE.md: installed copy: kali's 267803161 is now repo HEAD 3e5f3e3 with AnkiWeb updates off, not the AnkiWeb build
+- [ ] release: after the next AnkiWeb release, set update_enabled back to true in kali's addons21/267803161/meta.json
 
 # Sun 06 Dec 2026
 
