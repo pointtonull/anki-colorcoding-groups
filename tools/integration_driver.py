@@ -11,7 +11,9 @@ import threading
 import types
 
 from aqt import dialogs, mw
-from PyQt6.QtWidgets import QDialog, QMenu
+from PyQt6.QtCore import Qt
+from PyQt6.QtTest import QTest
+from PyQt6.QtWidgets import QApplication, QDialog, QMenu, QPushButton
 
 from . import driver_kit as kit
 
@@ -118,6 +120,17 @@ SELECT_WORD_JS = """(function(word){
     }
     return null;
 })("%s")"""
+# The editor toolbar's buttons that carry a command, as [command, shown]: shown = it has a size, is not hidden and lies
+# inside the page. The add-on's C and G buttons are the commands "foo" and "colorcoding_setgroup".
+TOOLBAR_JS = """(function(){
+    var out = [];
+    document.querySelectorAll('button[data-command]').forEach(function(b){
+        var r = b.getBoundingClientRect(), s = getComputedStyle(b);
+        out.push([b.getAttribute('data-command'),
+                  r.width > 0 && s.display !== 'none' && s.visibility !== 'hidden' && r.left >= 0 && r.right <= window.innerWidth]);
+    });
+    return out;
+})()"""
 FIELDS_READY_JS =("(function(){var n=0;document.querySelectorAll('*').forEach(function(e){if(e.shadowRoot){"
                    "var ed=e.shadowRoot.querySelector('anki-editable');if(ed)n++;}});return n>=2;})()")
 
@@ -210,6 +223,82 @@ def scenario():
     texts = [action.text() for action in browser.form.menu_Notes.actions()]
     check("browser Notes menu has both entries", sum("Color Coding" in text for text in texts) == 2, texts)
     browser.close()
+
+    # --- the C and G buttons are in the editor's toolbar of every window that has an editor -------------------
+    kit.step("editor toolbar")
+
+    def toolbar(label, editor):
+        buttons = kit.js_value(editor.web, TOOLBAR_JS, f"{label}'s toolbar to be read")
+        yield buttons
+        shown = dict(buttons.value)
+        for command, name in (("foo", "C"), ("colorcoding_setgroup", "G")):
+            check(f"toolbar: the {name} button is in the {label}'s toolbar and visible", shown.get(command) is True,
+                  buttons.value)
+
+    def gone(window):
+        try:
+            return not window.isVisible()
+        except RuntimeError:  # Anki deletes a closed window's Qt object
+            return True
+
+    add_window = dialogs.open("AddCards", mw)
+    yield kit.wait(lambda: kit.exposed(add_window), "the Add window to appear on screen")
+    yield kit.js_until(add_window.editor.web, FIELDS_READY_JS, "the Add window's fields to render", 20000)
+    yield from toolbar("Add window", add_window.editor)
+    add_window.close()
+    yield kit.wait(lambda: gone(add_window), "the Add window to close")
+
+    browser = dialogs.open("Browser", mw)
+    yield kit.wait(lambda: kit.exposed(browser), "the Browser to appear on screen")
+    browser.search_for(f"nid:{n1}")
+    yield kit.wait(lambda: browser.editor.note is not None and browser.editor.note.id == n1,
+                   "the note to load in the Browser's editor")
+    yield kit.js_until(browser.editor.web, FIELDS_READY_JS, "the Browser's fields to render", 20000)
+    yield from toolbar("Browser", browser.editor)
+    browser.close()
+    yield kit.wait(lambda: gone(browser), "the Browser to close")
+
+    col.decks.select(demo)
+    mw.moveToState("review")
+    yield kit.wait(lambda: mw.state == "review" and mw.reviewer.card is not None, "the reviewer to show a card", 20000)
+    mw.onEditCurrent()
+    yield kit.wait(lambda: any(type(w).__name__ == "EditCurrent" and kit.exposed(w) for w in QApplication.topLevelWidgets()),
+                   "Edit Current to appear on screen")
+    edit_current = next(w for w in QApplication.topLevelWidgets() if type(w).__name__ == "EditCurrent" and kit.exposed(w))
+    yield kit.js_until(edit_current.editor.web, FIELDS_READY_JS, "Edit Current's fields to render", 20000)
+    yield from toolbar("Edit Current window", edit_current.editor)
+    edit_current.close()
+    yield kit.wait(lambda: gone(edit_current), "Edit Current to close")
+    mw.moveToState("deckBrowser")
+
+    # --- Tools > Add-ons > Config opens the add-on's settings window ------------------------------------------
+    kit.step("Config button")
+    check("config: the add-on registered a Config action with Anki", mw.addonManager.configAction(cc.__name__) is not None)
+    kit.expected_modals.add("AddonsDialog")  # Anki's Add-ons window is modal: the settings window must work on top of it
+    addons_dialog = dialogs.open("AddonsDialog", mw.addonManager)
+    yield kit.wait(lambda: kit.exposed(addons_dialog), "the Add-ons window to appear on screen")
+    row = next((i for i in range(addons_dialog.form.addonList.count())
+                if addons_dialog.form.addonList.item(i).data(Qt.ItemDataRole.UserRole) == cc.__name__), None)
+    check("config: the add-on is listed in the Add-ons window", row is not None, cc.__name__)
+    config_button = next((b for b in addons_dialog.findChildren(QPushButton) if b.text().replace("&", "") == "Config"), None)
+    check("config: the Add-ons window has a Config button", config_button is not None,
+          [b.text() for b in addons_dialog.findChildren(QPushButton)])
+    if row is not None and config_button is not None:
+        addons_dialog.form.addonList.setCurrentRow(row)
+        check("config: the Config button is enabled for the add-on", config_button.isEnabled())
+        config_button.click()  # what a person does: select the add-on, press Config
+        yield kit.wait(lambda: getattr(mw, "myWidget", None) is not None and mw.myWidget.isVisible()
+                       and kit.exposed(mw.myWidget), "the settings window to open from the Config button")
+        check("config: the Config button opened the add-on's settings window", type(mw.myWidget).__name__ == "ComplexWindow4")
+        # Qt discards input to a window the modal Add-ons window blocks, so a real click on Close proves it is not
+        # blocked: it only closes the settings window if the click arrived.
+        settings_window = mw.myWidget
+        QTest.mouseClick(settings_window.btnClose, Qt.MouseButton.LeftButton)
+        yield 800  # a click that was discarded leaves the window open: there is no state to wait for, only to look at
+        check("config: the settings window takes input while the Add-ons window is open", gone(settings_window))
+        settings_window.close()
+    addons_dialog.close()
+    kit.expected_modals.discard("AddonsDialog")
 
     # --- the settings dialog keeps the chosen decks ----------------------------------------------------------
     kit.step("settings dialog")

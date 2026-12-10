@@ -1505,6 +1505,8 @@ class ComplexWindow4(QMainWindow):
 def complex_settings_gui():
     mw.myWidget = widget = ComplexWindow4()
     widget.show()
+    widget.raise_()  # in front of Tools > Add-ons when opened from its Config button
+    widget.activateWindow()
 
 
 # Setup buttons
@@ -1777,6 +1779,8 @@ def on_editor_context_menu(editor_webview, menu):
 action_settings = QAction("🎨 Color Coding 🌈 ", mw)
 qconnect(action_settings.triggered, complex_settings_gui)
 mw.form.menuTools.addAction(action_settings)
+# The Config button in Tools > Add-ons opens the same window (the add-on has no config.json for Anki to edit).
+mw.addonManager.setConfigAction(__name__, complex_settings_gui)
 
 
 editors = []

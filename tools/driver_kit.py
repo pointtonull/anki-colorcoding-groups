@@ -32,6 +32,8 @@ DEADLINE_S = float(os.environ.get("COLORCODING_DEADLINE_S", 150))
 POLL_MS = 150
 
 failures = []
+expected_modals = set()  # class names of modal windows a scenario opens on purpose (Anki's Add-ons window is one);
+#                          the scenario adds the name before opening it and discards it after closing it
 _state = {"step": "(loading)", "t0": time.time(), "profile_open": False, "finished": False}
 _keep = []  # timers must stay referenced
 
@@ -206,7 +208,8 @@ def _tick():
         elif elapsed > DEADLINE_S:
             abort(f"TIMEOUT: the run took longer than {DEADLINE_S:g} s")
     modal = QApplication.activeModalWidget()
-    if modal is not None and not isinstance(modal, QProgressDialog):  # Anki's own busy indicator is expected
+    if (modal is not None and not isinstance(modal, QProgressDialog)  # Anki's own busy indicator is expected
+            and type(modal).__name__ not in expected_modals):
         if not _state["finished"]:
             fail("unexpected modal dialog", f"{_describe(modal)}: {_modal_text(modal)[:300]}")
             log("UNEXPECTED MODAL (closed it); snapshots: " + ", ".join(_snapshot_windows("modal")))
