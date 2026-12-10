@@ -9,7 +9,11 @@ from Marc Schubert's AnkiWeb "ColorCoding" (no upstream licence — see `NOTICE`
 ## Layout
 
 - `__init__.py` — add-on entry: config (`_normalize_config`), dialogs, editor buttons/context menu, hooks, the shared
-  stylesheet (`sync_stylesheet`, `ensure_stylesheet_import`) and the bulk/deck-wise colouring (`run_bulk`).
+  stylesheet (`sync_stylesheet`, `ensure_stylesheet_import`) and the bulk/deck-wise colouring (`run_bulk`). The settings
+  window (`ComplexWindow4`, Tools menu and the Add-ons Config button) has two tabs: **Groups** (first, the default;
+  `GroupsView`, which saves each edit at once through its `changed` signal) and **Words** (the word table, with the
+  ungrouped words). `GroupManagerDialog` is the same `GroupsView` plus Save/Cancel, for the picker's "Manage groups…":
+  there nothing is kept until Save, which README/DESCRIPTION promise (`docs/decisions.md` ADR 2).
 - `colorize.py` — the Anki-free logic: HTML-aware word wrapping (`colorize_html`, `strip_html`), `build_css`, the
   `@import` helpers, `deck_in_scope`. Unit-tested; keep it free of `aqt`/`anki` imports. Its matching rules mirror
   `changer_static.js` (which does the same on the editor's live DOM): change one, change the other. That covers the protected text too (cloze

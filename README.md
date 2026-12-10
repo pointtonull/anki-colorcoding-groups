@@ -19,15 +19,21 @@ re-colours; **G** opens the group picker.*
 <img src="docs/screenshots/context-menu.png" width="800" alt="The editor's right-click menu with a Set color group submenu listing Code, Dates, People, Places and Create new group">
 
 **The group picker** (`Meta+Shift+G`, the physical Control key on macOS) is keyboard-only: type to filter, ↑/↓, Enter.
-**The group manager** sets each group's colour and bold flag, and renames or deletes it:
+**The group manager** (the picker's *Manage groups…*) sets each group's colour and bold flag, and renames or deletes it;
+a group's *Edit* also lists the words inside it:
 
 <img src="docs/screenshots/group-picker.png" width="320" alt="The group picker dialog listing the groups, with Create new group and Manage groups at the bottom">
 <img src="docs/screenshots/group-manager.png" width="480" alt="The group manager: a table of groups with colour swatches, a bold flag and Edit and Delete buttons">
 
-**The settings window** (*Tools → 🎨 Color Coding 🌈*, or *Tools → Add-ons → Color Coding Groups → Config*) lists every word
-with its group and colour:
+**The settings window** (*Tools → 🎨 Color Coding 🌈*, or *Tools → Add-ons → Color Coding Groups → Config*) opens on the
+**Groups** tab: the same table as the group manager, with *Edit* showing the words inside each group. Every change there
+is saved at once.
 
-<img src="docs/screenshots/settings.png" width="760" alt="The settings window: a table of words, their groups and colours">
+<img src="docs/screenshots/settings.png" width="760" alt="The settings window's Groups tab: a table of groups with colour swatches, a bold flag and Edit and Delete buttons">
+
+Its **Words** tab lists every word with its group and colour, including the words that have no group:
+
+<img src="docs/screenshots/settings-words.png" width="760" alt="The settings window's Words tab: a table of words, their groups and colours">
 
 *The screenshots are made from the add-on's real windows, in a throwaway Anki profile with invented words:
 `python3 tools/make_screenshots.py` regenerates them.*
@@ -39,7 +45,8 @@ with its group and colour:
   an uppercase letter (`FROM`, `Paris`) only in exactly that case. So `from` and `FROM` can be separate entries, even in
   different groups. A word you assign from the editor is stored as you selected it; to make a capitalised entry ignore
   case, store it in lowercase.
-- **Group manager** (Tools → 🎨 Color Coding 🌈 → *Manage Groups…*): create, recolour, rename, delete groups.
+- **Groups tab** (Tools → 🎨 Color Coding 🌈, it opens there): create, recolour, rename, delete groups, and see the
+  words inside each one (*Edit*). The picker's *Manage groups…* opens the same table as a dialog.
 - **Assign from the editor.** Select text and either right-click → *🎨 Set color group*, or press
   `Meta+Shift+G` (the physical **Control** key on macOS) for a keyboard-first group picker.
 - **Colours every field** of the note, not just the one with the cursor, and re-colours when a note is loaded.
@@ -51,9 +58,9 @@ with its group and colour:
   (*Edit → Undo*) takes it back, and the matching *remove colors* entries strip the colouring again.
 - **Choose which decks colour automatically.** *Tools → 🎨 Color Coding 🌈 → Font Settings* turns on automatic colouring
   when a note opens in the editor and lets you limit it to some decks (and their subdecks).
-- **Suggested colours.** *Manage Groups… → Suggest Colors…* gives groups with a similar meaning similar colours, using
+- **Suggested colours.** *Groups tab → Suggest Colors…* gives groups with a similar meaning similar colours, using
   an embedding model from OpenAI, Ollama or any compatible service ([how](#suggested-colours)).
-- **Reorganize groups.** *Manage Groups… → Reorganize…* looks for words that sit better in another group, words with no
+- **Reorganize groups.** *Groups tab → Reorganize…* looks for words that sit better in another group, words with no
   group yet, groups that could be joined and groups that hold two different things ([how](#reorganizing-groups)).
 - **Config migration:** the flat `[{"word", "group", "color"}]` list of the original and groups stored as bare
   colour strings are upgraded automatically.
@@ -64,13 +71,14 @@ with its group and colour:
 ## Suggested colours
 
 Choosing a colour per group by hand gets harder the more groups you have, and unrelated colours say nothing about how
-the groups relate. *Manage Groups… → Suggest Colors…* picks them for you so that **groups with a similar meaning get
+the groups relate. *Groups tab → Suggest Colors…* picks them for you so that **groups with a similar meaning get
 similar colours**: Cities, Countries and Rivers land in neighbouring blues, Drugs and Diseases in neighbouring greens.
 
 <img src="docs/screenshots/suggest-colors.png" width="560" alt="The Suggest Colors dialog: the service settings, and a table of groups in colour-wheel order with their current and suggested colours">
 
 You see the result before anything changes: untick a group to keep its colour, press *Apply*, and the colours are
-saved with the rest of the group manager (Cancel there throws them away).
+saved at once in the settings window's Groups tab. In the group manager dialog (the picker's *Manage groups…*) they
+wait for its *Save* (Cancel there throws them away).
 
 **How it works.** Each group's name and a few of its words (`Cities: London, Lisbon`) are turned into an embedding, a
 list of numbers that places the text by meaning. The add-on then finds the shortest closed tour through the groups
@@ -105,7 +113,7 @@ growing at 128 MB (the least recently used are dropped); deleting it forgets eve
 
 ## Reorganizing groups
 
-After some use it is hard to tell whether you have followed one grouping criterion. *Manage Groups… → Reorganize…*
+After some use it is hard to tell whether you have followed one grouping criterion. *Groups tab → Reorganize…*
 compares your words by meaning and recommends four kinds of change:
 
 - **Move** a word to the group it reads like better ("migraine" is filed under Cities but resembles the Medicine words).
@@ -119,8 +127,8 @@ compares your words by meaning and recommends four kinds of change:
 Every recommendation says why (“Reads like “flu”, “fever”, “cough” in Medicine more than like “London”, “Lima” in
 Cities”) and how sure it is. *Show* picks how much you see: *Clear cases only*, *Likely (recommended)* or *Include
 borderline*; changing it never asks the service again and keeps your ticks and renames. Untick what you disagree
-with and press *Apply*: the changes land in the group manager, and nothing is stored until you press *Save* there (Cancel
-throws them away). Any subset of the recommendations can be applied: a word whose recommendation you untick stays put.
+with and press *Apply*: the changes are saved at once in the settings window's Groups tab, and in the group manager
+dialog they wait for its *Save* (Cancel there throws them away). Any subset of the recommendations can be applied: a word whose recommendation you untick stays put.
 
 **How it works.** Every distinct word is turned into an embedding (see above). Then, with measures that do not depend on
 the model or the vocabulary:

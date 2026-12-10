@@ -11,9 +11,9 @@ import threading
 import types
 
 from aqt import dialogs, mw
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QDialog, QMenu, QPushButton
+from PyQt6.QtWidgets import QAbstractItemView, QApplication, QDialog, QMenu, QPushButton
 
 from . import driver_kit as kit
 
@@ -301,6 +301,74 @@ def scenario():
         # Qt discards input to a window the modal Add-ons window blocks, so every window reachable from here must be
         # in its chain of parents. A discarded click leaves the window as it was: nothing to wait for, only to look at.
         settings_window = mw.myWidget
+        # The window opens on the groups, with the word list one tab over.
+        check("config: the settings window opens on the Groups tab",
+              settings_window.tabs.currentWidget() is settings_window.groups_view
+              and settings_window.tabs.tabText(0) == "Groups" and settings_window.tabs.tabText(1) == "Words",
+              [settings_window.tabs.tabText(i) for i in range(settings_window.tabs.count())])
+        groups_table = settings_window.groups_view.table
+        shown_groups = [groups_table.item(row, 0).text() for row in range(groups_table.rowCount())]
+        check("config: the Groups tab lists every group of the vocabulary",
+              shown_groups == sorted(cc.read_config()["groups"], key=str.lower) and len(shown_groups) > 1, shown_groups)
+        # A group's Edit shows the words inside it. The dialog is modal and blocks the click that opens it, so a timer
+        # inside its event loop reads it and presses Cancel the way a person would (a click the Add-ons window's modality
+        # discards leaves the dialog open: it is then closed by hand and the check fails).
+        edited_group = shown_groups[shown_groups.index("People")] if "People" in shown_groups else shown_groups[0]
+        expected_words = sorted((e["word"] for e in cc.read_config()["entries"] if e.get("group") == edited_group),
+                                key=str.lower)
+        peeked = {}
+
+        def peek_at_group_dialog(tries=0):
+            dialog = QApplication.activeModalWidget()
+            if (dialog is None or not kit.exposed(dialog)) and tries < 50:
+                QTimer.singleShot(100, lambda: peek_at_group_dialog(tries + 1))
+                return
+            if dialog is not None:
+                peeked["type"] = type(dialog).__name__
+                peeked["name"] = dialog.name_edit.text()
+                if dialog.words_list is not None:
+                    peeked["words"] = [dialog.words_list.item(i).text() for i in range(dialog.words_list.count())]
+                click_in_window(dialog.btn_cancel)
+                peeked["took_input"] = not dialog.isVisible()
+                if dialog.isVisible():
+                    dialog.reject()
+            peeked["done"] = True
+
+        kit.expected_modals.add("GroupPropertiesDialog")
+        QTimer.singleShot(100, peek_at_group_dialog)
+        click_in_window(groups_table.cellWidget(shown_groups.index(edited_group), 3))  # that group's Edit button
+        yield kit.wait(lambda: peeked.get("done"), "the group's Edit dialog to be read")
+        kit.expected_modals.discard("GroupPropertiesDialog")
+        check("config: a group's Edit opens its dialog, takes input over the Add-ons window and shows the group",
+              peeked.get("type") == "GroupPropertiesDialog" and peeked.get("took_input") is True
+              and peeked.get("name") == edited_group, peeked)
+        check("config: a group's Edit lists the words inside it", bool(expected_words) and peeked.get("words") == expected_words,
+              (peeked.get("words"), expected_words))
+        # Every edit there is kept at once, like the rest of this window: Add Group (its dialog stood in for) is saved.
+        saved_config = cc.read_config()
+        real_properties = cc.GroupPropertiesDialog
+
+        class AddsGroup:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def exec(self):
+                return QDialog.DialogCode.Accepted
+
+            def get_data(self):
+                return "Added from the Groups tab", "#abcdef", True
+
+        cc.GroupPropertiesDialog = AddsGroup
+        settings_window.groups_view.add_group()
+        cc.GroupPropertiesDialog = real_properties
+        check("config: a group added in the Groups tab is saved at once",
+              cc.read_config()["groups"].get("Added from the Groups tab") == {"color": "#abcdef", "bold": True},
+              cc.read_config()["groups"])
+        check("config: ...and is in the window's own data too", "Added from the Groups tab" in settings_window.groups)
+        cc.write_config(saved_config)  # leave the vocabulary as the later steps expect it
+        settings_window.load_data()
+        check("config: reloading shows the vocabulary as it was",
+              "Added from the Groups tab" not in [groups_table.item(row, 0).text() for row in range(groups_table.rowCount())])
         click_in_window(settings_window.btnModifyManually)
         yield kit.wait(lambda: getattr(settings_window, "manual_editing", None) is not None
                        and settings_window.manual_editing.isVisible() and kit.exposed(settings_window.manual_editing),
@@ -717,6 +785,72 @@ def scenario():
     check("manager: applying changes only the chosen colours and keeps bold",
           manager.groups == {"Places": {"color": "#123456", "bold": True}, "Code": {"color": "#111111", "bold": False}}, manager.groups)
     check("manager: the table shows the new colour", manager.table.item(1, 1).text() == "#123456", manager.table.item(1, 1).text())
+    manager.close()
+
+    # --- a group's Edit shows the words inside it; the manager dialog still keeps nothing until Save ---------------
+    kit.step("manager: Edit shows the group's words")
+    from PyQt6.QtWidgets import QLabel
+    real_properties = cc.GroupPropertiesDialog
+    created = real_properties("New group")
+    check("group dialog: creating a group lists no words (it has none yet)", created.words_list is None)
+    created.close()
+    listed = real_properties("Names", "#336699", False, words=["us", "Zed", "US"])
+    check("group dialog: lists the words it is given, as written and in that order",
+          [listed.words_list.item(i).text() for i in range(listed.words_list.count())] == ["us", "Zed", "US"])
+    check("group dialog: says how many words there are",
+          any(label.text() == "Words in this group (3):" for label in listed.findChildren(QLabel)),
+          [label.text() for label in listed.findChildren(QLabel)])
+    check("group dialog: the list is for reading (nothing to edit or select)",
+          listed.words_list.editTriggers() == QAbstractItemView.EditTrigger.NoEditTriggers
+          and listed.words_list.selectionMode() == QAbstractItemView.SelectionMode.NoSelection)
+    check("group dialog: still returns the name, colour and bold flag",
+          listed.get_data() == ("Names", "#336699", False), listed.get_data())
+    listed.close()
+    empty = real_properties("Empty", words=[])
+    check("group dialog: a group with no words says so, in a row that cannot be selected",
+          empty.words_list.count() == 1 and not (empty.words_list.item(0).flags() & Qt.ItemFlag.ItemIsSelectable)
+          and "no words yet" in empty.words_list.item(0).text(), empty.words_list.item(0).text())
+    empty.close()
+
+    class Peeking:  # stands in for the dialog: records what Edit hands it, then "presses Cancel"
+        seen = {}
+
+        def __init__(self, name, color, bold, parent=None, words=None):
+            Peeking.seen = {"name": name, "color": color, "bold": bold, "words": words, "parent": parent}
+
+        def exec(self):
+            return QDialog.DialogCode.Rejected
+
+    in_groups = {"Names": {"color": "#336699", "bold": False}, "Other": {"color": "#993366", "bold": True}}
+    in_entries = [{"word": "us", "group": "Names"}, {"word": "Zed", "group": "Names"}, {"word": "US", "group": "Names"},
+                  {"word": "elsewhere", "group": "Other"}, {"word": "loose", "group": ""}]
+    manager = cc.GroupManagerDialog(in_groups, in_entries)
+    cc.GroupPropertiesDialog = Peeking
+    manager.view.edit_group("Names")
+    cc.GroupPropertiesDialog = real_properties
+    check("manager: Edit hands the dialog the words of that group only, as written and alphabetical",
+          Peeking.seen.get("words") == ["us", "US", "Zed"], Peeking.seen.get("words"))
+    check("manager: Edit's dialog is a child of the manager's view, so the settings window's modality reaches it",
+          Peeking.seen.get("parent") is manager.view and manager.view.window() is manager)
+    saved_before = cc.read_config()
+
+    class AddsGroup:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        def exec(self):
+            return QDialog.DialogCode.Accepted
+
+        def get_data(self):
+            return "Kept in the dialog", "#abcdef", False
+
+    cc.GroupPropertiesDialog = AddsGroup
+    manager.view.add_group()
+    cc.GroupPropertiesDialog = real_properties
+    check("manager: an edit shows at once in the dialog", "Kept in the dialog" in manager.groups
+          and manager.table.rowCount() == 3, manager.groups)
+    check("manager: ...but nothing is stored until it is saved (as the README promises)",
+          cc.read_config() == saved_before and "Kept in the dialog" in manager.get_data()[0])
     manager.close()
 
     # --- reorganize groups: the same service form, but every word is sent (alone) and the answer is a list ----

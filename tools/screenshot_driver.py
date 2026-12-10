@@ -187,7 +187,10 @@ def scenario():
     window.resize(760, 500)  # wide enough for "Charles Babbage" in the Word column
     yield kit.wait(lambda: kit.exposed(window), "the settings window to appear on screen")
     yield 400
-    save(window, "settings.png")
+    save(window, "settings.png")  # it opens on the Groups tab
+    window.tabs.setCurrentIndex(1)
+    yield 400
+    save(window, "settings-words.png")
     window.close()
     yield 200
 

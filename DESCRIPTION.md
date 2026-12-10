@@ -8,7 +8,7 @@ Colours words in your notes **automatically, by group**. Put "Paris" and "Kyoto"
 
 - **Groups with a colour and a bold flag.** Words belong to a group; the group decides how they look.
 - **Smart-case matching, as in vim.** A word in lowercase (`from`) is coloured in any case (`From`, `FROM`); a word with an uppercase letter (`FROM`, `Paris`) only in exactly that case. So `from` and `FROM` can be separate entries, even in different groups. A word you assign from the editor is stored as you selected it; to make a capitalised entry ignore case, store it in lowercase.
-- **Group manager** (*Tools → 🎨 Color Coding 🌈 → Manage Groups…*): create, recolour, rename and delete groups.
+- **Groups tab** (*Tools → 🎨 Color Coding 🌈*, it opens there): create, recolour, rename and delete groups, and see the words inside each one with *Edit*. The picker's *Manage groups…* opens the same table as a dialog.
 - **Assign from the editor:** select text, then right-click → *🎨 Set color group*, or press `Meta+Shift+G` for a keyboard-first group picker (Meta is the Control key on macOS and the Windows key on Windows/Linux).
 - **Colours every field** of the note, not just the focused one, and again whenever a note is loaded. The **C** button (`Meta+Shift+H`) forces a re-colour.
 - **One stylesheet for all the colours.** A coloured word stores its group, not a colour; the colours come from a stylesheet in your collection's media folder. Change a group's colour once and every note follows (on the next card you review; on AnkiDroid and AnkiMobile after a sync).
@@ -22,7 +22,7 @@ Requires an Anki build with PyQt6 (23.10 or newer). Developed and used on Anki 2
 
 ## Suggested colours
 
-*Manage Groups… → Suggest Colors…* picks colours so that **groups with a similar meaning get similar colours**: Cities, Countries and Rivers in neighbouring blues, Drugs and Diseases in neighbouring greens. You see the result first, untick any group to keep its colour, and nothing is saved until you save the group manager.
+*Groups tab → Suggest Colors…* picks colours so that **groups with a similar meaning get similar colours**: Cities, Countries and Rivers in neighbouring blues, Drugs and Diseases in neighbouring greens. You see the result first and untick any group to keep its colour. The colours are saved at once in the Groups tab; in the group manager dialog (the picker's *Manage groups…*) they wait for its *Save*.
 
 <img src="https://raw.githubusercontent.com/pointtonull/anki-colorcoding-groups/main/docs/screenshots/suggest-colors.png" width="560" alt="The Suggest Colors dialog: service settings and a table of groups in colour-wheel order, with current and suggested colours">
 
@@ -38,11 +38,11 @@ Privacy: only when you press *Suggest*, and only to the address shown in the dia
 
 ## Reorganizing groups
 
-After some use it is hard to tell whether you have followed one grouping criterion. *Manage Groups… → Reorganize…* compares your words by meaning and recommends: a **move** of a word to the group it reads like better, a **placement** of a word that has no group yet, a **join** of two groups that are closer together than yours usually are, and a **split** of a group that holds two different things (you name the new group). Each recommendation says why and how sure it is, and *Show* switches between clear cases, likely ones (the default) and borderline ones without asking the service again.
+After some use it is hard to tell whether you have followed one grouping criterion. *Groups tab → Reorganize…* compares your words by meaning and recommends: a **move** of a word to the group it reads like better, a **placement** of a word that has no group yet, a **join** of two groups that are closer together than yours usually are, and a **split** of a group that holds two different things (you name the new group). Each recommendation says why and how sure it is, and *Show* switches between clear cases, likely ones (the default) and borderline ones without asking the service again.
 
 <img src="https://raw.githubusercontent.com/pointtonull/anki-colorcoding-groups/main/docs/screenshots/reorganize-groups.png" width="800" alt="The Reorganize Groups dialog: service settings and a table with a join, a split, a move and a placement, each with the reason and a confidence">
 
-Untick what you disagree with and press *Apply*: the changes land in the group manager and nothing is stored until you save there. Notes that are already coloured keep their old groups until you colour them again (the add-on reminds you; the Browser and the deck gear menu do it in one step, and *Edit → Undo* reverts it). It uses the same embedding service as *Suggest Colors…*.
+Untick what you disagree with and press *Apply*: the changes are saved at once in the Groups tab (in the group manager dialog they wait for its *Save*). Notes that are already coloured keep their old groups until you colour them again (the add-on reminds you; the Browser and the deck gear menu do it in one step, and *Edit → Undo* reverts it). It uses the same embedding service as *Suggest Colors…*.
 
 Privacy: only when you press *Analyse*, and only to the address shown in the dialog, the add-on sends **your words** (each distinct word once, and not the ones it embedded before: they are saved in `user_files/embedding_cache.db`), with no group names and no notes. For a service that is not on your own computer it first says how many words it will send and asks.
 
@@ -56,9 +56,9 @@ Privacy: only when you press *Analyse*, and only to the address shown in the dia
 
 <img src="https://raw.githubusercontent.com/pointtonull/anki-colorcoding-groups/main/docs/screenshots/group-picker.png" width="320" alt="Group picker dialog"> <img src="https://raw.githubusercontent.com/pointtonull/anki-colorcoding-groups/main/docs/screenshots/group-manager.png" width="480" alt="Group manager dialog">
 
-**The settings window** (*Tools → 🎨 Color Coding 🌈*) lists every word with its group:
+**The settings window** (*Tools → 🎨 Color Coding 🌈*) opens on the Groups tab, with *Edit* showing the words inside each group; its Words tab lists every word with its group:
 
-<img src="https://raw.githubusercontent.com/pointtonull/anki-colorcoding-groups/main/docs/screenshots/settings.png" width="760" alt="Settings window listing words, groups and colours">
+<img src="https://raw.githubusercontent.com/pointtonull/anki-colorcoding-groups/main/docs/screenshots/settings.png" width="760" alt="Settings window, Groups tab: the groups with their colours and bold flags">
 
 **Colour a deck's notes from the deck list, and choose which decks colour automatically:**
 

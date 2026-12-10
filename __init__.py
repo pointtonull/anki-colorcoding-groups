@@ -429,9 +429,12 @@ class EntryDialog(QDialog):
 
 class GroupPropertiesDialog(QDialog):
     """Create or edit a group: name, colour, and whether it renders bold.
-    Returns (name, color, bold) via get_data()."""
+    Returns (name, color, bold) via get_data().
 
-    def __init__(self, name='', color='#ffffff', bold=False, parent=None):
+    `words` (the words now in the group) is passed only when editing one: they are listed, read-only, under the
+    properties. A new group has none yet, so creating one shows no list."""
+
+    def __init__(self, name='', color='#ffffff', bold=False, parent=None, words=None):
         super().__init__(parent)
         self.setWindowTitle('Group')
         self.color = QColor(color) if color else QColor('white')
@@ -451,6 +454,20 @@ class GroupPropertiesDialog(QDialog):
         self.bold_check = QCheckBox('Bold')
         self.bold_check.setChecked(bool(bold))
         layout.addWidget(self.bold_check)
+
+        self.words_list = None
+        if words is not None:
+            layout.addWidget(QLabel(f'Words in this group ({len(words)}):'))
+            self.words_list = QListWidget()
+            self.words_list.setSelectionMode(QAbstractItemView.SelectionMode.NoSelection)
+            self.words_list.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
+            self.words_list.addItems(words)
+            if not words:
+                placeholder = QListWidgetItem("(no words yet: add them from the editor or in the Words tab)")
+                placeholder.setFlags(Qt.ItemFlag.NoItemFlags)
+                self.words_list.addItem(placeholder)
+            layout.addWidget(self.words_list, 1)  # the list takes the room the dialog gains when it is enlarged
+            self.resize(360, 460)
 
         buttons = QHBoxLayout()
         self.btn_ok = QPushButton('OK')
@@ -623,7 +640,7 @@ class SettingsDialog(QDialog):
 
         layout = QVBoxLayout()
 
-        # Bold is configured per group now (see "Manage Groups…").
+        # Bold is configured per group now (see the Groups tab).
         self.autoColorCheckBox = QCheckBox("Automatically color all fields when a note opens in the editor")
         self.autoColorCheckBox.setChecked(settings.get('autoColorAllFields', False))
         layout.addWidget(self.autoColorCheckBox)
@@ -1181,23 +1198,23 @@ class ReorganizeGroupsDialog(_EmbeddingServiceMixin, QDialog):
         return regroup.apply(self.groups, self.entries, self.chosen(), suggestion_lightness())
 
 
-class GroupManagerDialog(QDialog):
-    """Manage groups and their colours. Works on copies of `groups`/`entries`;
-    the caller reads results back via `get_data()` after the dialog is accepted.
+class GroupsView(QWidget):
+    """The groups table and what can be done to a group: add, edit (name, colour, bold, and the words inside it),
+    delete, Suggest Colors and Reorganize. Works on copies of `groups`/`entries` and emits `changed` after every
+    edit. Whoever hosts it decides when an edit is kept: the settings window saves at once (like everything in it),
+    the group manager dialog only when it is saved.
 
-    Deleting a group leaves its words in place but ungrouped (uncolored until
-    reassigned).
+    Deleting a group leaves its words in place but ungrouped (uncolored until reassigned).
     """
+
+    changed = pyqtSignal()
 
     def __init__(self, groups, entries, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Manage Groups")
-        self.resize(420, 400)
-        self.groups = dict(groups)
-        self.entries = [dict(e) for e in entries]
         self.needs_recolor = False  # True once words changed group: notes already coloured keep the old group
 
         layout = QVBoxLayout()
+        layout.setContentsMargins(0, 0, 0, 0)  # the host's own margins are enough
 
         top = QHBoxLayout()
         self.btnAddGroup = QPushButton("Add Group")
@@ -1220,17 +1237,22 @@ class GroupManagerDialog(QDialog):
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)
         layout.addWidget(self.table)
 
-        buttons = QHBoxLayout()
-        self.btnSave = QPushButton("Save")
-        self.btnSave.clicked.connect(self.accept)
-        self.btnCancel = QPushButton("Cancel")
-        self.btnCancel.clicked.connect(self.reject)
-        buttons.addWidget(self.btnSave)
-        buttons.addWidget(self.btnCancel)
-        layout.addLayout(buttons)
-
         self.setLayout(layout)
+        self.set_data(groups, entries)
+
+    def set_data(self, groups, entries):
+        """Show these groups and words (copies are kept: edits here never touch the caller's)."""
+        self.groups = dict(groups)
+        self.entries = [dict(e) for e in entries]
         self.refresh()
+
+    def snapshot(self):
+        """Copies of the groups and words as they are now."""
+        return dict(self.groups), [dict(e) for e in self.entries]
+
+    def _edited(self):
+        self.refresh()
+        self.changed.emit()
 
     def refresh(self):
         self.table.clearContents()
@@ -1267,11 +1289,15 @@ class GroupManagerDialog(QDialog):
             QMessageBox.warning(self, "Group exists", f"A group named “{name}” already exists.")
             return
         self.groups[name] = {"color": color, "bold": bold}
-        self.refresh()
+        self._edited()
+
+    def words_in(self, name):
+        """The words of group `name`, as written (the matching is smart-case: never lower-cased), in alphabetical order."""
+        return sorted((e.get("word", "") for e in self.entries if e.get("group") == name), key=str.lower)
 
     def edit_group(self, name):
         dialog = GroupPropertiesDialog(name, group_color(self.groups, name),
-                                       group_bold(self.groups, name), parent=self)
+                                       group_bold(self.groups, name), parent=self, words=self.words_in(name))
         if dialog.exec() != QDialog.DialogCode.Accepted:
             return
         new_name, color, bold = dialog.get_data()
@@ -1286,7 +1312,7 @@ class GroupManagerDialog(QDialog):
                 if e.get("group") == name:
                     e["group"] = new_name
         self.groups[new_name] = {"color": color, "bold": bold}
-        self.refresh()
+        self._edited()
 
     def suggest_colors(self):
         if len(self.groups) < 2:
@@ -1297,7 +1323,7 @@ class GroupManagerDialog(QDialog):
             return
         for name, color in dialog.get_colors().items():
             self.groups[name] = {"color": color, "bold": group_bold(self.groups, name)}
-        self.refresh()  # like every edit here, kept only when this window is saved
+        self._edited()
 
     def reorganize(self):
         if len(self.groups) < 2:
@@ -1308,7 +1334,7 @@ class GroupManagerDialog(QDialog):
             return
         self.groups, self.entries, applied = dialog.get_result()
         self.needs_recolor = self.needs_recolor or bool(applied)
-        self.refresh()  # like every edit here, kept only when this window is saved
+        self._edited()
 
     def delete_group(self, name):
         count = sum(1 for e in self.entries if e.get("group") == name)
@@ -1321,10 +1347,55 @@ class GroupManagerDialog(QDialog):
         for e in self.entries:
             if e.get("group") == name:
                 e["group"] = ""
-        self.refresh()
+        self._edited()
+
+
+class GroupManagerDialog(QDialog):
+    """The groups view in a window of its own, with Save and Cancel: the picker's "Manage groups…" opens it. Nothing
+    is kept unless the dialog is accepted; the caller reads the result back via `get_data()`. (The settings window
+    shows the same view as its first tab and saves each edit at once instead.)"""
+
+    def __init__(self, groups, entries, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Manage Groups")
+        self.resize(420, 400)
+
+        self.view = GroupsView(groups, entries, self)
+        # the view's own widgets, reachable as they always were on the dialog
+        self.table = self.view.table
+        self.btnAddGroup, self.btnSuggest, self.btnReorganize = (
+            self.view.btnAddGroup, self.view.btnSuggest, self.view.btnReorganize)
+
+        layout = QVBoxLayout()
+        layout.addWidget(self.view)
+
+        buttons = QHBoxLayout()
+        self.btnSave = QPushButton("Save")
+        self.btnSave.clicked.connect(self.accept)
+        self.btnCancel = QPushButton("Cancel")
+        self.btnCancel.clicked.connect(self.reject)
+        buttons.addWidget(self.btnSave)
+        buttons.addWidget(self.btnCancel)
+        layout.addLayout(buttons)
+
+        self.setLayout(layout)
+
+    # The view reassigns these (a reorganization replaces them), so read through rather than alias.
+    groups = property(lambda self: self.view.groups)
+    entries = property(lambda self: self.view.entries)
+    needs_recolor = property(lambda self: self.view.needs_recolor)
+
+    def refresh(self):
+        self.view.refresh()
+
+    def suggest_colors(self):
+        self.view.suggest_colors()
+
+    def reorganize(self):
+        self.view.reorganize()
 
     def get_data(self):
-        return self.groups, self.entries
+        return self.view.groups, self.view.entries
 
 
 class ComplexWindow4(QMainWindow):
@@ -1341,15 +1412,21 @@ class ComplexWindow4(QMainWindow):
         # Main layout
         main_layout = QVBoxLayout()
 
-        # Top buttons: add a word, manage the groups (and their colours)
+        # Two views of the same data. The groups come first (what most visits are for: colours, and what is in
+        # each group); the word list, with the words that have no group, is the second tab.
+        self.tabs = QTabWidget()
+        self.groups_view = GroupsView({}, [])
+        self.groups_view.changed.connect(self.on_groups_changed)
+        self.tabs.addTab(self.groups_view, "Groups")
+
+        words_page = QWidget()
+        words_layout = QVBoxLayout()
+        words_layout.setContentsMargins(0, 0, 0, 0)
         top_layout = QHBoxLayout()
         self.btnAdd = QPushButton("Add Word")
         self.btnAdd.clicked.connect(self.add_word)
-        self.btnGroups = QPushButton("Manage Groups…")
-        self.btnGroups.clicked.connect(self.manage_groups)
         top_layout.addWidget(self.btnAdd)
-        top_layout.addWidget(self.btnGroups)
-        main_layout.addLayout(top_layout)
+        words_layout.addLayout(top_layout)
 
         # Table setup
         self.table = QTableWidget()
@@ -1359,7 +1436,11 @@ class ComplexWindow4(QMainWindow):
         self.table.setHorizontalHeaderLabels(["Word", "Group", "Color", "Edit", "Delete"])
         self.table.setEditTriggers(QAbstractItemView.EditTrigger.NoEditTriggers)  # Disable editing cells directly
         self.load_data()
-        main_layout.addWidget(self.table)
+        words_layout.addWidget(self.table)
+        words_page.setLayout(words_layout)
+        self.tabs.addTab(words_page, "Words")
+        self.tabs.setCurrentIndex(0)
+        main_layout.addWidget(self.tabs)
 
 
         # Buttons at the bottom (changes save automatically, so there is no
@@ -1411,10 +1492,24 @@ class ComplexWindow4(QMainWindow):
         self.refresh_table()
 
     def refresh_table(self):
+        """Show the current groups and words in both views."""
+        self.refresh_words()
+        self.groups_view.set_data(self.groups, self.entries)
+
+    def refresh_words(self):
         self.table.clearContents()
         self.table.setRowCount(0)
         for entry in self.entries:
             self.add_table_row(entry.get("word", ""), entry.get("group", ""))
+
+    def on_groups_changed(self):
+        """An edit in the Groups tab: keep it at once, like every change in this window."""
+        self.groups, self.entries = self.groups_view.snapshot()
+        self.refresh_words()
+        self.persist()
+        if self.groups_view.needs_recolor:
+            self.groups_view.needs_recolor = False
+            remind_to_recolor(self)
 
     def add_table_row(self, word, group):
         row = self.table.rowCount()
@@ -1480,15 +1575,6 @@ class ComplexWindow4(QMainWindow):
             del self.entries[row]
             self.refresh_table()
             self.persist()
-
-    def manage_groups(self):
-        dialog = GroupManagerDialog(self.groups, self.entries, self)
-        if dialog.exec() == QDialog.DialogCode.Accepted:
-            self.groups, self.entries = dialog.get_data()
-            self.refresh_table()
-            self.persist()
-            if dialog.needs_recolor:
-                remind_to_recolor(self)
 
     def share_functionality(self):
         data_to_share = read_config()
