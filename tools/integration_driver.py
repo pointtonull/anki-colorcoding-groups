@@ -241,6 +241,14 @@ def scenario():
         except RuntimeError:  # Anki deletes a closed window's Qt object
             return True
 
+    def click_in_window(widget):
+        """Click `widget` the way the window system would, so Qt may discard it if a modal window blocks its window.
+        QTest.mouseClick(widget) hands the event straight to the widget and never meets that blocking (a control run
+        showed it reaching even an unrelated window under a modal one)."""
+        window = widget.window()
+        QTest.mouseClick(window.windowHandle(), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
+                         widget.mapTo(window, widget.rect().center()))
+
     add_window = dialogs.open("AddCards", mw)
     yield kit.wait(lambda: kit.exposed(add_window), "the Add window to appear on screen")
     yield kit.js_until(add_window.editor.web, FIELDS_READY_JS, "the Add window's fields to render", 20000)
@@ -274,11 +282,11 @@ def scenario():
     # --- Tools > Add-ons > Config opens the add-on's settings window ------------------------------------------
     kit.step("Config button")
     check("config: the add-on registered a Config action with Anki", mw.addonManager.configAction(cc.__name__) is not None)
-    kit.expected_modals.add("AddonsDialog")  # Anki's Add-ons window is modal: the settings window must work on top of it
+    # Anki's Add-ons window is modal, and the settings window opened from it is modal over it on purpose
+    kit.expected_modals.update(("AddonsDialog", "ComplexWindow4"))
     addons_dialog = dialogs.open("AddonsDialog", mw.addonManager)
     yield kit.wait(lambda: kit.exposed(addons_dialog), "the Add-ons window to appear on screen")
-    row = next((i for i in range(addons_dialog.form.addonList.count())
-                if addons_dialog.form.addonList.item(i).data(Qt.ItemDataRole.UserRole) == cc.__name__), None)
+    row = next((i for i, meta in enumerate(addons_dialog.addons) if meta.dir_name == cc.__name__), None)  # rows follow .addons
     check("config: the add-on is listed in the Add-ons window", row is not None, cc.__name__)
     config_button = next((b for b in addons_dialog.findChildren(QPushButton) if b.text().replace("&", "") == "Config"), None)
     check("config: the Add-ons window has a Config button", config_button is not None,
@@ -290,15 +298,31 @@ def scenario():
         yield kit.wait(lambda: getattr(mw, "myWidget", None) is not None and mw.myWidget.isVisible()
                        and kit.exposed(mw.myWidget), "the settings window to open from the Config button")
         check("config: the Config button opened the add-on's settings window", type(mw.myWidget).__name__ == "ComplexWindow4")
-        # Qt discards input to a window the modal Add-ons window blocks, so a real click on Close proves it is not
-        # blocked: it only closes the settings window if the click arrived.
+        # Qt discards input to a window the modal Add-ons window blocks, so every window reachable from here must be
+        # in its chain of parents. A discarded click leaves the window as it was: nothing to wait for, only to look at.
         settings_window = mw.myWidget
-        QTest.mouseClick(settings_window.btnClose, Qt.MouseButton.LeftButton)
-        yield 800  # a click that was discarded leaves the window open: there is no state to wait for, only to look at
+        click_in_window(settings_window.btnModifyManually)
+        yield kit.wait(lambda: getattr(settings_window, "manual_editing", None) is not None
+                       and settings_window.manual_editing.isVisible() and kit.exposed(settings_window.manual_editing),
+                       "Modify Manually to open from the settings window")
+        manual = settings_window.manual_editing
+        click_in_window(manual.cancelButton)
+        yield 800
+        check("config: Modify Manually, opened from the Config-opened window, takes input", gone(manual))
+        click_in_window(settings_window.btnSettings)
+        yield kit.wait(lambda: getattr(settings_window, "settings_dialog", None) is not None
+                       and settings_window.settings_dialog.isVisible() and kit.exposed(settings_window.settings_dialog),
+                       "Font Settings to open from the settings window")
+        font_settings = settings_window.settings_dialog
+        click_in_window(font_settings.btnCancel)
+        yield 800
+        check("config: Font Settings, opened from the Config-opened window, takes input", gone(font_settings))
+        click_in_window(settings_window.btnClose)
+        yield 800
         check("config: the settings window takes input while the Add-ons window is open", gone(settings_window))
         settings_window.close()
     addons_dialog.close()
-    kit.expected_modals.discard("AddonsDialog")
+    kit.expected_modals.difference_update(("AddonsDialog", "ComplexWindow4"))
 
     # --- the settings dialog keeps the chosen decks ----------------------------------------------------------
     kit.step("settings dialog")

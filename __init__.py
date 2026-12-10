@@ -278,8 +278,8 @@ def _on_profile_open():
 class ManualEditing(QMainWindow):
     data_saved = pyqtSignal()
 
-    def __init__(self):
-        super().__init__()
+    def __init__(self, parent=None):
+        super().__init__(parent)
 
         self.setWindowTitle("Manual Editing of Data")
         self.layout = QVBoxLayout()
@@ -1328,8 +1328,8 @@ class GroupManagerDialog(QDialog):
 
 
 class ComplexWindow4(QMainWindow):
-    def __init__(self):
-        super().__init__()
+    def __init__(self, parent=None):
+        super().__init__(parent)
         self.groups = {}
         self.entries = []
         self.initUI()
@@ -1399,7 +1399,7 @@ class ComplexWindow4(QMainWindow):
             QMessageBox.critical(self, "Save Error", "Could not save the data.\nError details: " + str(e))
 
     def modify_manually(self):
-        self.manual_editing = ManualEditing()
+        self.manual_editing = ManualEditing(self)  # a child: input still reaches it when this window sits over a modal one
         self.manual_editing.data_saved.connect(self.load_data)
         self.manual_editing.show()
         print("Modify manually activated!")
@@ -1503,9 +1503,14 @@ class ComplexWindow4(QMainWindow):
 
     
 def complex_settings_gui():
-    mw.myWidget = widget = ComplexWindow4()
+    # Opened from Tools > Add-ons > Config, the Add-ons window is application-modal and Qt discards every click on a
+    # window that is not its child. So open under it and block it in turn, as Anki's own add-on config dialogs do.
+    modal = QApplication.activeModalWidget()
+    mw.myWidget = widget = ComplexWindow4(modal)
+    if modal is not None:
+        widget.setWindowModality(Qt.WindowModality.WindowModal)
     widget.show()
-    widget.raise_()  # in front of Tools > Add-ons when opened from its Config button
+    widget.raise_()
     widget.activateWindow()
 
 

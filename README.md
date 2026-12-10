@@ -24,7 +24,8 @@ re-colours; **G** opens the group picker.*
 <img src="docs/screenshots/group-picker.png" width="320" alt="The group picker dialog listing the groups, with Create new group and Manage groups at the bottom">
 <img src="docs/screenshots/group-manager.png" width="480" alt="The group manager: a table of groups with colour swatches, a bold flag and Edit and Delete buttons">
 
-**The settings window** (*Tools → 🎨 Color Coding 🌈*) lists every word with its group and colour:
+**The settings window** (*Tools → 🎨 Color Coding 🌈*, or *Tools → Add-ons → Color Coding Groups → Config*) lists every word
+with its group and colour:
 
 <img src="docs/screenshots/settings.png" width="760" alt="The settings window: a table of words, their groups and colours">
 

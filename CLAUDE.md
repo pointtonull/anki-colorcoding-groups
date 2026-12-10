@@ -77,6 +77,10 @@ Harness rules learnt the hard way — keep them:
   test with the published package.
 - Never `screencapture` the desktop to debug: it records whatever else is open. The driver saves PNGs of Anki's own windows
   on a timeout (`<sandbox>/debug/`), which is enough.
+- A modal window a step opens on purpose (Anki's Add-ons window, the settings window over it) goes in
+  `kit.expected_modals` by class name for the length of the step, or the watchdog fails the run. To prove a window
+  *takes input* under a modal one, click the QWindow (`QTest.mouseClick(w.windowHandle(), button, mods, pos)`): the
+  `QTest.mouseClick(widget)` overload delivers straight to the widget and passes even when Qt would discard the click.
 - Anki's media server lets a webview cache a stylesheet for 10 s; tests that re-render after a colour change wait it out.
 - After touching `tools/`, run `python3 tools/check_harness.py` (~2 min).
 - `COLORCODING_CHECK_TLS=1 python3 tools/check_in_anki.py` adds one opt-in check that needs the internet: Anki's own
