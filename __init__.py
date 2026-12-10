@@ -694,6 +694,7 @@ class SettingsDialog(QDialog):
 
 
 SUGGESTIONS_KEY = "colorSuggestions"  # in settings.json: {"provider", "baseUrl", "model", "apiKey"}
+SKIP_ASK_KEY = "sendWithoutAsking"  # in settings.json: [host, ...] the user chose not to be asked about again
 
 
 def suggestion_lightness():
@@ -765,6 +766,23 @@ def _swatch_item(color):
     return item
 
 
+def askToSend(text, parent, title, host):
+    """Ask before text leaves this computer for `host`. Returns (agreed, never_ask_again). The box only counts with a
+    Yes, so declining never switches the question off."""
+    box = QMessageBox(parent)
+    box.setIcon(QMessageBox.Icon.Question)
+    box.setWindowTitle(title)
+    box.setText(text)
+    box.setStandardButtons(QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No)
+    box.setDefaultButton(QMessageBox.StandardButton.Yes)
+    never_again = QCheckBox(f"Don't ask again for {host}")
+    box.setCheckBox(never_again)
+    box.exec()
+    clicked = box.clickedButton()
+    agreed = clicked is not None and box.standardButton(clicked) == QMessageBox.StandardButton.Yes
+    return agreed, agreed and never_again.isChecked()
+
+
 class _EmbeddingServiceMixin:
     """The embedding-service form shared by the dialogs that ask one (Suggest Colors, Reorganize): which service, its
     address, model and key, what each request would send (`_sends_text`, the dialog's own) and the checks before a
@@ -778,6 +796,8 @@ class _EmbeddingServiceMixin:
         self._edits = {}  # what was typed for each service, so switching back and forth loses nothing
         stored = embeddings.normalize_provider_settings(read_settings().get(SUGGESTIONS_KEY))
         self._current = stored["provider"]
+        skipped = read_settings().get(SKIP_ASK_KEY)
+        self._skip_hosts = {host for host in skipped if isinstance(host, str)} if isinstance(skipped, list) else set()
 
         form = QFormLayout()
         form.setFieldGrowthPolicy(QFormLayout.FieldGrowthPolicy.AllNonFixedFieldsGrow)  # room for a whole URL
@@ -808,6 +828,13 @@ class _EmbeddingServiceMixin:
         self.privacyLabel = QLabel()
         self.privacyLabel.setWordWrap(True)
         layout.addWidget(self.privacyLabel)
+
+        self.askCheck = QCheckBox()  # the way back from "Don't ask again"; text and state follow the address
+        self.askCheck.setToolTip(
+            "Untick to stop being asked before text is sent to this address (the confirmation's \"Don't ask again\" "
+            "does the same). Remembered per address in user_files/settings.json once you press the dialog's button.")
+        self.askCheck.toggled.connect(self._ask_toggled)
+        layout.addWidget(self.askCheck)
         self._update_privacy()
 
     def _sends_text(self, host):
@@ -849,6 +876,35 @@ class _EmbeddingServiceMixin:
         else:
             text = f"Everything stays on this computer ({host})."
         self.privacyLabel.setText(text)
+        self._update_ask_check()
+
+    def _update_ask_check(self):
+        """Show, for a service off this computer, whether it asks before sending (ticked) or has been told not to."""
+        address = self.addressEdit.text()
+        host = embeddings.host_of(address)
+        self.askCheck.setVisible(bool(host) and embeddings.sends_off_this_computer(address))
+        self.askCheck.setText(f"Ask before sending to {host}")
+        self.askCheck.blockSignals(True)  # showing the stored choice is not the user changing it
+        self.askCheck.setChecked(host not in self._skip_hosts)
+        self.askCheck.blockSignals(False)
+
+    def _ask_toggled(self, asking):
+        host = embeddings.host_of(self.addressEdit.text())
+        if host:
+            (self._skip_hosts.discard if asking else self._skip_hosts.add)(host)
+
+    def _confirmed_to_send(self, text, title, address):
+        """Whether the user agrees to send what `text` lists to the service at `address` (one off this computer):
+        yes without asking for a host they chose not to be asked about, otherwise through the confirmation, whose
+        "Don't ask again" is remembered here and written with the service by `_save_service`."""
+        host = embeddings.host_of(address)
+        if host in self._skip_hosts:
+            return True
+        agreed, never_again = askToSend(text, self, title, host)
+        if never_again:
+            self._skip_hosts.add(host)
+            self._update_ask_check()
+        return agreed
 
     def _status(self, text, error=False):
         self.statusLabel.setStyleSheet("color: #d9534f;" if error else "")
@@ -877,6 +933,10 @@ class _EmbeddingServiceMixin:
     def _save_service(self):
         settings = read_settings()
         settings[SUGGESTIONS_KEY] = {"provider": self._current, **self._fields()}  # the typed key, never the env one
+        if self._skip_hosts:
+            settings[SKIP_ASK_KEY] = sorted(self._skip_hosts)
+        else:
+            settings.pop(SKIP_ASK_KEY, None)
         write_settings(settings)
 
     def _checked_provider(self):
@@ -980,9 +1040,9 @@ class SuggestColorsDialog(_EmbeddingServiceMixin, QDialog):
         to_send = self._texts_to_send([text for _, text in self.texts], provider)
         if to_send and embeddings.sends_off_this_computer(provider["baseUrl"]):
             preview = "\n".join(to_send[:6]) + ("\n…" if len(to_send) > 6 else "")
-            if not askUser(f"Send these {len(to_send)} group descriptions to {embeddings.host_of(provider['baseUrl'])}?"
-                           f"\n\n{preview}{self._saved_note(len(self.texts), to_send)}", parent=self,
-                           title="Suggest Colors"):
+            if not self._confirmed_to_send(
+                    f"Send these {len(to_send)} group descriptions to {embeddings.host_of(provider['baseUrl'])}?"
+                    f"\n\n{preview}{self._saved_note(len(self.texts), to_send)}", "Suggest Colors", provider["baseUrl"]):
                 return
         self._save_service()
         self._set_busy(True)
@@ -1108,9 +1168,10 @@ class ReorganizeGroupsDialog(_EmbeddingServiceMixin, QDialog):
         to_send = self._texts_to_send(self.texts, provider)
         if to_send and embeddings.sends_off_this_computer(provider["baseUrl"]):
             preview = ", ".join(to_send[:8]) + (", …" if len(to_send) > 8 else "")
-            if not askUser(f"Send these {len(to_send)} words to {embeddings.host_of(provider['baseUrl'])}?\n\n"
-                           f"Only the words are sent: no group names, no notes.\n\n{preview}"
-                           f"{self._saved_note(len(self.texts), to_send)}", parent=self, title="Reorganize Groups"):
+            if not self._confirmed_to_send(
+                    f"Send these {len(to_send)} words to {embeddings.host_of(provider['baseUrl'])}?\n\n"
+                    f"Only the words are sent: no group names, no notes.\n\n{preview}"
+                    f"{self._saved_note(len(self.texts), to_send)}", "Reorganize Groups", provider["baseUrl"]):
                 return
         self._save_service()
         self._set_busy(True)

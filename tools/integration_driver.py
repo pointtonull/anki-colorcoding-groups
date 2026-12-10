@@ -13,7 +13,7 @@ import types
 from aqt import dialogs, mw
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QAbstractItemView, QApplication, QDialog, QMenu, QPushButton
+from PyQt6.QtWidgets import QAbstractItemView, QApplication, QDialog, QMenu, QMessageBox, QPushButton
 
 from . import driver_kit as kit
 
@@ -142,7 +142,9 @@ def scenario():
     col = mw.col
     tips = []
     cc.tooltip = lambda message, *args, **kwargs: tips.append(message)
-    cc.askUser = lambda *args, **kwargs: True
+    cc.askUser = lambda *args, **kwargs: True  # the bulk-colouring question
+    real_ask_to_send = cc.askToSend  # the real confirmation box, for the one step that presses its buttons
+    cc.askToSend = lambda *args, **kwargs: (True, False)  # the send confirmation: agrees, without "Don't ask again"
     import aqt.operations
     aqt.operations.show_exception = lambda *args, **kwargs: (  # a failed operation would pop up a dialog
         kit.log("OPERATION ERROR: " + repr(kwargs.get("exception"))), tips.append("error"))
@@ -702,7 +704,7 @@ def scenario():
     texts_here = ["Cities: London", "Code: async", "People: Ada", "Places: Paris", "Scientists: Turing"]
     cc.embedding_cache().put(remote_scope, {text: fake_embeddings.vector_for(text) for text in texts_here[1:]})
     asked = []
-    cc.askUser = lambda text, *args, **kwargs: (asked.append(text), False)[1]  # declines: sends nothing
+    cc.askToSend = lambda text, *args, **kwargs: (asked.append(text), (False, False))[1]  # declines: sends nothing
     dialog.addressEdit.setText(remote)
     dialog.suggest()
     check("suggest cache: only the description that is not saved is listed, and the others are counted",
@@ -715,7 +717,7 @@ def scenario():
     check("suggest cache: when everything is saved there is nothing to confirm and no request",
           asked == [] and dialog.suggested == shown, str(asked))
     dialog.addressEdit.setText(base_url)
-    cc.askUser = lambda *args, **kwargs: True
+    cc.askToSend = lambda *args, **kwargs: (True, False)
 
     kit.step("suggest: failures say what is wrong")
     dialog.refreshCheck.setChecked(True)  # everything is saved by now: ask the service for real
@@ -728,7 +730,7 @@ def scenario():
     fake.mode = "ok"
 
     asked = []
-    cc.askUser = lambda text, *args, **kwargs: (asked.append(text), False)[1]  # declines: sends nothing
+    cc.askToSend = lambda text, *args, **kwargs: (asked.append(text), (False, False))[1]  # declines: sends nothing
     dialog.addressEdit.setText("https://api.example.com/v1")
     sent_before, saved_before = len(fake.requests), cc.read_settings()
     dialog.suggest()
@@ -738,11 +740,88 @@ def scenario():
           dialog.btnSuggest.isEnabled() and len(fake.requests) == sent_before and cc.read_settings() == saved_before)
     dialog.addressEdit.setText(base_url)
     asked.clear()
-    cc.askUser = lambda *args, **kwargs: True
+    cc.askToSend = lambda *args, **kwargs: (True, False)
     sent_before = len(fake.requests)
     dialog.suggest()
     yield kit.wait(lambda: len(fake.requests) > sent_before and dialog.btnSuggest.isEnabled(), "the local request to finish", 20000)
     check("privacy: a service on this computer is not asked about", asked == [])
+    check("privacy: ...and the form offers no \"ask before sending\" box for it", not dialog.askCheck.isVisibleTo(dialog))
+
+    kit.step("privacy: \"Don't ask again\" is remembered per host, saved with the service, and can be undone")
+    # The box itself: a real QMessageBox, its buttons pressed from a timer inside its event loop. "Don't ask again"
+    # only counts with a Yes.
+    def answer_box(button, tick, tries=0):
+        box = QApplication.activeModalWidget()
+        if (box is None or not kit.exposed(box)) and tries < 50:
+            QTimer.singleShot(100, lambda: answer_box(button, tick, tries + 1))
+            return
+        if box is not None:
+            box.checkBox().setChecked(tick)
+            box.button(button).click()
+
+    kit.expected_modals.add("QMessageBox")
+    answers = []
+    for button, tick in ((QMessageBox.StandardButton.Yes, True), (QMessageBox.StandardButton.Yes, False),
+                         (QMessageBox.StandardButton.No, True)):
+        QTimer.singleShot(100, lambda button=button, tick=tick: answer_box(button, tick))
+        answers.append(real_ask_to_send("Send these?", None, "Suggest Colors", "api.example.com"))
+    kit.expected_modals.discard("QMessageBox")
+    check("privacy: the box returns (agreed, don't ask again); the tick counts only with a Yes",
+          answers == [(True, True), (True, False), (False, False)], answers)
+
+    # A plain-http remote address plus a key is refused before any request: the run goes through the confirmation and
+    # ends in that refusal, so nothing leaves the computer.
+    refused = "Refusing to send an API key over plain http"
+    host_a, host_b = "http://api.example.com/v1", "http://other.example.com/v1"
+
+    def ask_answering(*answer):
+        cc.askToSend = lambda text, *args, **kwargs: (asked.append(text), answer)[1]
+
+    def suggest_until_answered():
+        dialog.suggest()
+        return kit.wait(lambda: dialog.btnSuggest.isEnabled(), "the Suggest run to finish", 20000)
+
+    asked.clear()
+    ask_answering(True, True)  # agrees, and never asks again
+    dialog.addressEdit.setText(host_a)
+    check("privacy: the form says it asks before sending to a remote host",
+          dialog.askCheck.isVisibleTo(dialog) and dialog.askCheck.isChecked() and "api.example.com" in dialog.askCheck.text(),
+          dialog.askCheck.text())
+    yield suggest_until_answered()
+    check("privacy: agreeing with \"Don't ask again\" goes ahead, and the form's box shows it is off",
+          len(asked) == 1 and refused in dialog.statusLabel.text() and not dialog.askCheck.isChecked(),
+          (asked, dialog.statusLabel.text()))
+    check("privacy: ...saved per host next to the service, which keeps its other fields",
+          cc.read_settings().get("sendWithoutAsking") == ["api.example.com"]
+          and cc.read_settings()["colorSuggestions"]["baseUrl"] == host_a, cc.read_settings())
+    asked.clear()
+    yield suggest_until_answered()
+    check("privacy: a host chosen not to be asked about is not asked about again",
+          asked == [] and refused in dialog.statusLabel.text(), (asked, dialog.statusLabel.text()))
+    reopened = cc.SuggestColorsDialog(groups, entries)
+    check("privacy: a dialog opened later remembers it",
+          reopened.addressEdit.text() == host_a and reopened.askCheck.isVisibleTo(reopened) and not reopened.askCheck.isChecked())
+    reopened.close()
+
+    ask_answering(False, False)  # declines
+    dialog.addressEdit.setText(host_b)
+    check("privacy: another host is not covered: the box is ticked again", dialog.askCheck.isChecked(), dialog.askCheck.text())
+    dialog.suggest()
+    check("privacy: ...and it is asked about", len(asked) == 1 and "other.example.com" in asked[0] and dialog.btnSuggest.isEnabled(), asked)
+    dialog.addressEdit.setText(host_a)
+    check("privacy: going back to the first host shows its own choice", not dialog.askCheck.isChecked())
+
+    asked.clear()
+    dialog.askCheck.setChecked(True)  # the way back
+    dialog.suggest()
+    check("privacy: ticking the form's box brings the question back", len(asked) == 1 and dialog.btnSuggest.isEnabled(), asked)
+    ask_answering(True, False)  # agrees this once
+    yield suggest_until_answered()
+    check("privacy: ...and the choice is saved with the next run: nothing is skipped any more",
+          "sendWithoutAsking" not in cc.read_settings(), cc.read_settings())
+    asked.clear()
+    dialog.addressEdit.setText(base_url)
+    cc.askToSend = lambda *args, **kwargs: (True, False)
 
     fake.stop()
     dialog.refreshCheck.setChecked(True)  # the answers are saved: only asking for real can find the service gone
@@ -892,7 +971,7 @@ def scenario():
           tidy.privacyLabel.text())
 
     asked = []
-    cc.askUser = lambda text, *args, **kwargs: (asked.append(text), False)[1]  # declines: sends nothing
+    cc.askToSend = lambda text, *args, **kwargs: (asked.append(text), (False, False))[1]  # declines: sends nothing
     tidy.addressEdit.setText("https://api.example.com/v1")
     saved_before = cc.read_settings()
     tidy.analyse()
@@ -900,7 +979,23 @@ def scenario():
           len(asked) == 1 and "api.example.com" in asked[0] and "Paris" in asked[0] and "no group names" in asked[0], asked)
     check("reorganize privacy: declining sends nothing, starts nothing and saves nothing",
           tidy.btnAnalyse.isEnabled() and not fake.requests and not tidy.analysed and cc.read_settings() == saved_before)
-    cc.askUser = lambda *args, **kwargs: True
+
+    # "Don't ask again" is the same list in this dialog (plain http + a key is refused before any request, as above)
+    asked.clear()
+    cc.askToSend = lambda text, *args, **kwargs: (asked.append(text), (True, True))[1]  # agrees, and never again
+    tidy.addressEdit.setText(host_a)
+    tidy.analyse()
+    yield kit.wait(lambda: tidy.btnAnalyse.isEnabled(), "the refused analysis to come back", 20000)
+    check("reorganize privacy: \"Don't ask again\" goes ahead and is saved in the same list as Suggest Colors' ",
+          len(asked) == 1 and refused in tidy.statusLabel.text() and not tidy.askCheck.isChecked()
+          and cc.read_settings().get("sendWithoutAsking") == ["api.example.com"], (asked, tidy.statusLabel.text()))
+    asked.clear()
+    tidy.analyse()
+    yield kit.wait(lambda: tidy.btnAnalyse.isEnabled(), "the second refused analysis to come back", 20000)
+    check("reorganize privacy: ...and that host is not asked about again",
+          asked == [] and refused in tidy.statusLabel.text(), (asked, tidy.statusLabel.text()))
+    tidy.askCheck.setChecked(True)  # back to asking; the next save (any later run) drops it from the list
+    cc.askToSend = lambda *args, **kwargs: (True, False)
 
     kit.step("reorganize: a successful analysis")
     tidy.addressEdit.setText(base_url)
@@ -948,7 +1043,7 @@ def scenario():
     remote_scope = cc.embeddings.cache_scope(remote, "fake-model")
     cc.embedding_cache().put(remote_scope, {word: fake_embeddings.vector_for(word) for word in world_words if word != "Oslo"})
     asked = []
-    cc.askUser = lambda text, *args, **kwargs: (asked.append(text), False)[1]  # declines: sends nothing
+    cc.askToSend = lambda text, *args, **kwargs: (asked.append(text), (False, False))[1]  # declines: sends nothing
     tidy.addressEdit.setText(remote)
     tidy.analyse()
     check("reorganize cache: the confirmation lists only the word that is not saved, and counts the others",
@@ -962,7 +1057,7 @@ def scenario():
     check("reorganize cache: with every word saved nothing is confirmed or sent, and the suggestions are the same",
           asked == [] and listing(tidy) == shown, str(asked))
     tidy.addressEdit.setText(base_url)
-    cc.askUser = lambda *args, **kwargs: True
+    cc.askToSend = lambda *args, **kwargs: (True, False)
     sent_before = len(fake.requests)
     tidy.refreshCheck.setChecked(True)
     tidy.analyse()
