@@ -813,11 +813,17 @@ def scenario():
 
     asked.clear()
     dialog.askCheck.setChecked(True)  # the way back
+    check("privacy: ticking the form's box is saved at once, with no run needed",
+          "sendWithoutAsking" not in cc.read_settings() and "colorSuggestions" in cc.read_settings(), cc.read_settings())
+    reopened = cc.SuggestColorsDialog(groups, entries)
+    check("privacy: ...so a dialog closed without running and opened later still asks",
+          reopened.askCheck.isVisibleTo(reopened) and reopened.askCheck.isChecked(), reopened.askCheck.text())
+    reopened.close()
     dialog.suggest()
     check("privacy: ticking the form's box brings the question back", len(asked) == 1 and dialog.btnSuggest.isEnabled(), asked)
     ask_answering(True, False)  # agrees this once
     yield suggest_until_answered()
-    check("privacy: ...and the choice is saved with the next run: nothing is skipped any more",
+    check("privacy: ...and a later run keeps it that way: nothing is skipped any more",
           "sendWithoutAsking" not in cc.read_settings(), cc.read_settings())
     asked.clear()
     dialog.addressEdit.setText(base_url)
@@ -994,7 +1000,7 @@ def scenario():
     yield kit.wait(lambda: tidy.btnAnalyse.isEnabled(), "the second refused analysis to come back", 20000)
     check("reorganize privacy: ...and that host is not asked about again",
           asked == [] and refused in tidy.statusLabel.text(), (asked, tidy.statusLabel.text()))
-    tidy.askCheck.setChecked(True)  # back to asking; the next save (any later run) drops it from the list
+    tidy.askCheck.setChecked(True)  # back to asking: saved at once, so the list is empty again
     cc.askToSend = lambda *args, **kwargs: (True, False)
 
     kit.step("reorganize: a successful analysis")

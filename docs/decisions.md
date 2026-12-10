@@ -91,3 +91,44 @@ Groups tab is saved at once*, and the `manager:` / `group dialog:` steps (words 
 Save). The screenshots `settings.png` (Groups) and `settings-words.png`; `group-manager.png` came out the same size and
 layout as before the refactor. Rejected: a *Manage Groups…* button that opens the dialog first (the default would still
 be the word table), and word editing inside *Edit* now (the request was to show the words; the Words tab edits them).
+
+## ADR 3: the send confirmation has a "Don't ask again", remembered per host
+
+- **Date:** 2026-12-10
+- **Status:** accepted
+
+**Context.** Suggest Colors and Reorganize ask "Send these … to <host>?" before anything leaves the computer
+(README, DESCRIPTION). For someone who has chosen a service and uses it often, the same question on every run is noise.
+Switching it off for good would also weaken the one promise the add-on makes about privacy, and a one-way switch is a
+trap.
+
+**Decision.**
+
+- The confirmation is the add-on's own `QMessageBox` (`askToSend`), not Anki's `askUser`, which has no checkbox. It has
+  *Don't ask again for <host>*. The tick counts only with a *Yes*: declining never switches the question off.
+- The choice is per **host** (`api.openai.com`), not global and not per address path: pointing the add-on at another
+  service asks again. It is stored as a list under `sendWithoutAsking` in `user_files/settings.json`, left out of the
+  file when empty. Unlike the rest of the form (saved only when a request is made), it is written at the moment it
+  changes (`_save_skip_hosts`): turning the question back on must stick even if the dialog is closed without a run.
+- The service form shows *Ask before sending to <host>* for a service off this computer (hidden for a local one, which
+  never asks). Unticking it is the same as the confirmation's box; ticking it again is the way back. Both dialogs share
+  it through `_EmbeddingServiceMixin`.
+- What is sent does not change, and neither does the privacy label under the form, which still says what goes where.
+
+**Consequences.**
+
+- (+) A trusted service is one click once, and the way back is visible in the form that already holds the service.
+- (+) A new or changed host still asks; plain `http` with a key to a remote host is still refused whatever the choice.
+- (−) With the question off, the list of what is about to be sent is no longer shown. The privacy label and the status
+  line ("Asking the embedding service for N of M …") still say how much goes.
+- (−) The choice is stored by host name, so a service that moves to another owner under the same name is trusted too.
+
+**Revisit when** someone wants the choice per service *and* model, or an expiry (ask again after N days).
+
+**Evidence.** `tools/integration_driver.py`, step *"Don't ask again" is remembered per host…*: the real box's buttons are
+pressed (Yes+tick, Yes, No+tick give `(True, True)`, `(True, False)`, `(False, False)`); agreeing with the tick skips
+the next question and is saved beside the service; a dialog opened later and the other dialog see it; another host
+still asks; the form's box brings the question back, saved at once (a dialog opened later, with no run in between,
+still asks). Rejected: a global switch (a new
+host would be sent to unasked), a setting only in `settings.json` (no way back in the UI), and keeping Anki's
+`askUser` with a second question afterwards (two dialogs for one decision).

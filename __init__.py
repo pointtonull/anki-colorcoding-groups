@@ -892,17 +892,29 @@ class _EmbeddingServiceMixin:
         host = embeddings.host_of(self.addressEdit.text())
         if host:
             (self._skip_hosts.discard if asking else self._skip_hosts.add)(host)
+            self._save_skip_hosts()
+
+    def _save_skip_hosts(self):
+        """Write the hosts not asked about at once, whatever else the form holds: turning the question back on must
+        stick even if the dialog is closed without a run (the rest of the form is saved only by a run)."""
+        settings = read_settings()
+        if self._skip_hosts:
+            settings[SKIP_ASK_KEY] = sorted(self._skip_hosts)
+        else:
+            settings.pop(SKIP_ASK_KEY, None)
+        write_settings(settings)
 
     def _confirmed_to_send(self, text, title, address):
         """Whether the user agrees to send what `text` lists to the service at `address` (one off this computer):
         yes without asking for a host they chose not to be asked about, otherwise through the confirmation, whose
-        "Don't ask again" is remembered here and written with the service by `_save_service`."""
+        "Don't ask again" is saved at once by `_save_skip_hosts`."""
         host = embeddings.host_of(address)
         if host in self._skip_hosts:
             return True
         agreed, never_again = askToSend(text, self, title, host)
         if never_again:
             self._skip_hosts.add(host)
+            self._save_skip_hosts()
             self._update_ask_check()
         return agreed
 
@@ -933,10 +945,6 @@ class _EmbeddingServiceMixin:
     def _save_service(self):
         settings = read_settings()
         settings[SUGGESTIONS_KEY] = {"provider": self._current, **self._fields()}  # the typed key, never the env one
-        if self._skip_hosts:
-            settings[SKIP_ASK_KEY] = sorted(self._skip_hosts)
-        else:
-            settings.pop(SKIP_ASK_KEY, None)
         write_settings(settings)
 
     def _checked_provider(self):

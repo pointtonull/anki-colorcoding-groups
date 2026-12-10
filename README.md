@@ -99,9 +99,11 @@ background); re-run it after switching theme.
 
 **What is sent, and when.** Only when you press *Suggest*, and only to the address shown in the dialog: the group names
 and up to 8 of each group's words. For a service that is not on your own computer the add-on first shows what it is
-about to send and asks. Your notes are never sent. The service and the key are remembered in
-`user_files/settings.json` (plain text, readable by your user only, never committed); an API key is never sent over
-plain `http` to a remote host.
+about to send and asks. Tick *Don't ask again for …* in that question (it counts only when you answer *Yes*) to stop
+being asked about that address; other addresses still ask, and the dialog's *Ask before sending to …* box turns the
+question back on. Your notes are never sent. The service, the key and the addresses you stopped being asked about are
+remembered in `user_files/settings.json` (plain text, readable by your user only, never committed); an API key is never
+sent over plain `http` to a remote host.
 
 **Saved embeddings.** What the service answers is kept in `user_files/embedding_cache.db` (readable by your user only,
 never committed, never in the AnkiWeb package; it holds your words and group names, so treat it like `settings.json`,

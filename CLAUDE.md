@@ -33,6 +33,8 @@ from Marc Schubert's AnkiWeb "ColorCoding" (no upstream licence — see `NOTICE`
   `refreshCheck` box skips it for one run, so a driver step that needs a *real* request (401, unreachable) must tick it
   first. The dialog using both is `SuggestColorsDialog`
   (`__init__.py`), opened from the group manager; the service lives under `colorSuggestions` in `settings.json`.
+  Before text goes to a host off this computer both dialogs ask through `askToSend` (a `QMessageBox` with *Don't ask
+  again*, kept per host under `sendWithoutAsking` in `settings.json`; ADR 3): drivers stub `cc.askToSend`, not `askUser`.
 - `regroup.py` — Anki-free "Reorganize groups" recommendations on unit vectors: move/assign (simplified silhouette), merge
   (centroid distance over the vocabulary's own yardstick), split (spherical 2-means), each with a level 0/1/2
   (clear/likely/borderline) and `describe()` for the dialog text. Scale-free on purpose: no threshold depends on the
