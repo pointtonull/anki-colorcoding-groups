@@ -506,6 +506,128 @@ def scenario():
     check("scope: an existing note's deck is found from its card", cc._editor_deck_name(stub) == "Demo::Sub",
           cc._editor_deck_name(stub))
 
+    # --- the new editor (Anki opens it with Shift on Edit): it has no `.note`, so the add-on finds the note by id -----
+    # Auto-colouring on load is NOT checked: Anki fires editor_did_load_note before the page has rendered the new note,
+    # so the colouring lands on the previous note's fields (TODO.md). What is checked is that the hook's function, the C
+    # button and the deck scope work on NewEditor, once the note is on screen.
+    kit.step("new editor")
+    cloze_type, reversed_type = col.models.by_name("Cloze"), col.models.by_name("Basic (and reversed card)")
+    imports = lambda model: colorize.has_import(col.models.get(model["id"])["css"])  # noqa: E731
+    check("new editor: the note types start without the @import", not imports(cloze_type) and not imports(reversed_type))
+    ne_notes = []
+    for text in ("Paris and {{c1::async}}", "Ada Lovelace in {{c1::Paris}}"):  # in the Other deck, which no later step reads
+        note = col.new_note(cloze_type)
+        note["Text"] = text
+        col.add_note(note, other)
+        ne_notes.append(note.id)
+    coloured_js = "(function(){var o=%s;return o[0].indexOf('ColorCoding')>=0?o:null;})()" % FIELDS_JS
+    shows = lambda marker: ("(function(){var o=%s;return o.length>0&&o[0].indexOf(%s)>=0;})()"  # noqa: E731
+                            % (FIELDS_JS, json.dumps(marker)))
+
+    def raised_by(call, *args):
+        try:
+            call(*args)
+        except Exception as error:
+            return repr(error)
+        return None
+
+    def open_new_browser(nid, marker):
+        """A Browser with NewEditor (Shift down) opened on the note. A search inside an open one is not used: when it
+        leaves row 0 selected Anki raises no selection change, and the editor keeps the previous note."""
+        with kit.new_editor():
+            window = dialogs.open("Browser", mw, card=col.get_note(nid).cards()[0], search=(f"nid:{nid}",))
+        editor_class = type(window.editor).__name__
+        check("new editor: the Browser opened with NewEditor (Shift down)", editor_class == "NewEditor", editor_class)
+        yield kit.wait(lambda: kit.exposed(window), "the Browser to appear on screen")
+        yield kit.wait(lambda: window.editor.nid == nid, "the note to load in the Browser's new editor")
+        yield kit.js_until(window.editor.web, shows(marker), "the new editor to show the note", 20000)
+        return window
+
+    # The Browser, the deck scope on a note that exists.
+    cc.write_settings({"autoColorAllFields": True, "autoColorDecks": ["Other"]})
+    browser = yield from open_new_browser(ne_notes[0], "{{c1::async}}")
+    web = browser.editor.web
+    check("new editor: the note's deck is found from its id", cc._editor_deck_name(browser.editor) == "Other",
+          cc._editor_deck_name(browser.editor))
+    problem = raised_by(cc.colorize_all_fields, browser.editor)
+    check("new editor: colorize_all_fields does not raise (it said: 'NewEditor' object has no attribute 'note')",
+          problem is None, problem)
+    shown = kit.js_until(web, coloured_js, "the new editor to colour a note whose deck is in the scope")
+    yield shown
+    check("new editor: colorize_all_fields colours a note whose deck is in the scope", "ColorCoding" in shown.value[0], shown.value)
+    check("new editor: the note type got the @import", imports(cloze_type))
+
+    browser.close()
+    yield kit.wait(lambda: gone(browser), "the Browser to close")
+    cc.write_settings({"autoColorAllFields": True, "autoColorDecks": ["Demo"]})
+    browser = yield from open_new_browser(ne_notes[1], "{{c1::Paris}}")
+    web = browser.editor.web
+    problem = raised_by(cc.colorize_all_fields, browser.editor)
+    check("new editor: colorize_all_fields does not raise with a scope that excludes the deck", problem is None, problem)
+    yield 1500  # give the colouring (which should not happen here) time to happen
+    fields = kit.js_value(web, FIELDS_JS, "the new editor's field HTML")
+    yield fields
+    check("new editor: a note whose deck is outside the scope is not coloured", "ColorCoding" not in fields.value[0], fields.value)
+    problem = raised_by(cc.performConversion, browser.editor)
+    check("new editor: the C button does not raise", problem is None, problem)
+    shown = kit.js_until(web, coloured_js, "the C button to colour the note in the new editor")
+    yield shown
+    check("new editor: the C button colours whatever the scope", "ColorCoding" in shown.value[0], shown.value)
+    browser.close()
+    yield kit.wait(lambda: gone(browser), "the Browser to close")
+
+    # Edit Current, the window Shift on Edit opens from the reviewer: the card's own deck.
+    cc.write_settings({"autoColorAllFields": True, "autoColorDecks": ["Demo"]})
+    col.decks.select(demo)
+    mw.moveToState("review")
+    yield kit.wait(lambda: mw.state == "review" and mw.reviewer.card is not None, "the reviewer to show a card", 20000)
+    with kit.new_editor():
+        mw.onEditCurrent()
+    yield kit.wait(lambda: any(type(w).__name__ == "NewEditCurrent" and kit.exposed(w) for w in QApplication.topLevelWidgets()),
+                   "Edit Current (the new one) to appear on screen")
+    edit_current = next(w for w in QApplication.topLevelWidgets() if type(w).__name__ == "NewEditCurrent" and kit.exposed(w))
+    check("new editor: Edit Current opened with NewEditor", type(edit_current.editor).__name__ == "NewEditor",
+          type(edit_current.editor).__name__)
+    yield kit.js_until(edit_current.editor.web, FIELDS_READY_JS, "Edit Current's new editor to render its fields", 20000)
+    deck_name = cc._editor_deck_name(edit_current.editor)
+    check("new editor: Edit Current knows the card's deck", deck_name in ("Demo", "Demo::Sub"), deck_name)
+    problem = raised_by(cc.colorize_all_fields, edit_current.editor)
+    check("new editor: colorize_all_fields does not raise in Edit Current", problem is None, problem)
+    edit_current.close()
+    yield kit.wait(lambda: gone(edit_current), "Edit Current to close")
+    mw.moveToState("deckBrowser")
+
+    # The Add window: a note with no id yet, so its note type comes from the page.
+    cc.write_settings({"autoColorAllFields": True, "autoColorDecks": ["Other"]})
+    add_window = dialogs.open("NewAddCards", mw)
+    yield kit.wait(lambda: kit.exposed(add_window), "the new Add window to appear on screen")
+    check("new editor: the Add window has NewEditor", type(add_window.editor).__name__ == "NewEditor",
+          type(add_window.editor).__name__)
+    new_note = col.new_note(reversed_type)
+    new_note["Front"] = "Paris and async"
+    add_window.set_note(new_note, other)
+    yield kit.js_until(add_window.editor.web, shows("Paris and async"), "the new Add window to show the note", 20000)
+    check("new editor: the Add window's deck is not known to Python, so a deck scope skips it",
+          cc._editor_deck_name(add_window.editor) is None, cc._editor_deck_name(add_window.editor))
+    problem = raised_by(cc.colorize_all_fields, add_window.editor)
+    check("new editor: colorize_all_fields does not raise in the Add window", problem is None, problem)
+    problem = raised_by(cc.performConversion, add_window.editor)
+    check("new editor: the C button does not raise in the Add window", problem is None, problem)
+    shown = kit.js_until(add_window.editor.web, coloured_js, "the C button to colour the note in the new Add window")
+    yield shown
+    check("new editor: the C button colours a new note", "ColorCoding" in shown.value[0], shown.value)
+    yield kit.wait(lambda: imports(reversed_type), "the new note's type to get the @import (read from the page)")
+    blank = col.new_note(reversed_type)  # a blank note, so closing the window does not ask "Discard current input?"
+    add_window.set_note(blank, other)
+    yield kit.js_until(add_window.editor.web, "(function(){var o=%s;return o.length>0&&o.every(function(h){return h.replace(/<br>/g,'')==='';});})()"
+                       % FIELDS_JS, "the new Add window to show the blank note")
+    saved = []
+    add_window.editor.call_after_note_saved(lambda: saved.append(True))
+    yield kit.wait(lambda: saved, "the new Add window's editor to hand over the blank note")
+    add_window.close()
+    yield kit.wait(lambda: gone(add_window), "the new Add window to close")
+    cc.write_settings({"autoColorAllFields": True, "autoColorDecks": []})
+
     # --- reviewer: the @import from media works, and a colour change reaches the card ------------------------
     kit.step("reviewer")
     cc.write_settings({"autoColorAllFields": True, "autoColorDecks": []})

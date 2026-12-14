@@ -120,8 +120,8 @@ Listed at https://ankiweb.net/shared/info/267803161 (code `267803161`, Carlos's 
    it is unless you pass `--max-version 26.09` (→ `26.09.0`, the listing's Anki max, e.g. when a new Anki ships; `just
    release --max-version 26.09`): the field is set after the package is attached, and after Save the max must show on the
    listing page ("Supported Anki versions"), read back in the form and in the download redirect's `maxpt`. `--check`
-   with it also requires the listing to have that max; `--dry-run` sets the field and never saves. Not yet run for real:
-   the first real Save is the proof that AnkiWeb keeps the max (see below).
+   with it also requires the listing to have that max; `--dry-run` sets the field and never saves. First real run
+   2026-12-14 (HEAD 009eccf): AnkiWeb kept `26.09.0`, and the listing page, the form and `maxpt=260900` all showed it.
 5. What it learnt, in case AnkiWeb or FoxMCP change under it: the form's text inputs take plain `el.value = …` plus an
    `input` event; version fields are normalised to `x.y.0` and left as they are unless `--max-version` (23.10 → 26.05, no
    `-` cap); the download URL `https://ankiweb.net/shared/download/267803161?v=2.1&p=<build>` needs an integer build number

@@ -163,19 +163,30 @@ def exposed(widget):
 
 
 @contextlib.contextmanager
+def _modifiers_down(modifiers):
+    app = mw.app
+    app.keyboardModifiers = lambda: modifiers  # shadows Qt's static method on this instance only
+    try:
+        yield
+    finally:
+        del app.keyboardModifiers
+
+
 def legacy_editor():
     """Open the windows inside this block (`dialogs.open("Browser", mw)`, `mw.onEditCurrent()`) with no modifier key down.
     Anki opens its new editor (`NewEditor`, which has no `.note`) in a Browser or Edit Current window when the Shift key
     is down at that moment, or when the SVELTE_EDITOR experiment is on and Shift is not. It reads Shift through
     `mw.app.keyboardModifiers()`, the modifiers of the last event Qt saw, so without this the person at the keyboard
-    decides which editor a run exercises, and a run that opens the Browser while Shift is held fails. The add-on does not
-    support NewEditor yet (TODO.md: colorize_all_fields), so the checks pin the legacy `Editor`."""
-    app = mw.app
-    app.keyboardModifiers = lambda: Qt.KeyboardModifier.NoModifier  # shadows Qt's static method on this instance only
-    try:
-        yield
-    finally:
-        del app.keyboardModifiers
+    decides which editor a run exercises, and a run that opens the Browser while Shift is held would get the other
+    one. Most checks read `editor.note`, which only the legacy `Editor` has, so they pin it; `new_editor()` is the
+    other one, for the checks of `NewEditor`."""
+    return _modifiers_down(Qt.KeyboardModifier.NoModifier)
+
+
+def new_editor():
+    """Like `legacy_editor()`, with Shift down: a Browser or Edit Current window opened inside this block gets
+    `NewEditor`. (The Add window has its own class for it: `dialogs.open("NewAddCards", mw)`.)"""
+    return _modifiers_down(Qt.KeyboardModifier.ShiftModifier)
 
 
 def run(scenario):

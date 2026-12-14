@@ -2,6 +2,7 @@
 
 from anki import hooks
 from anki.collection import OpChanges, SearchNode
+from anki.errors import NotFoundError
 from aqt import mw
 from aqt.operations import CollectionOp, QueryOp
 from aqt.qt import *
@@ -1723,15 +1724,42 @@ def _resolve_colored_entries(config):
 _notetypes_with_import = set()  # note types already checked this session
 
 
-def _ensure_import_for_editor(editor):
-    note = editor.note
-    if note is None or note.mid in _notetypes_with_import:
+def _editor_note_id(editor):
+    """Id of the note the editor shows, or None (a new note, or none loaded). Anki has two editors: the legacy `Editor`
+    holds the note (`.note`), `NewEditor` (the Browser and Edit Current with Shift down; the Add window) does not, the
+    page does, and Python only knows the id (`.nid`)."""
+    note = getattr(editor, "note", None)
+    return note.id if note is not None else getattr(editor, "nid", None)
+
+
+def _with_editor_notetype_id(editor, then):
+    """Call `then(note type id)` for the note the editor shows; not at all when it shows none. For a new note in a
+    `NewEditor` (no id yet) only the page knows the type, so `then` may run later, from its answer."""
+    if hasattr(editor, "note"):
+        if editor.note is not None:
+            then(editor.note.mid)
+    elif nid := _editor_note_id(editor):
+        try:
+            mid = mw.col.get_note(nid).mid
+        except NotFoundError:  # deleted while its editor was still open
+            return
+        then(mid)
+    else:
+        editor.get_note_info(lambda info: then(info.mid))
+
+
+def _ensure_import_for_notetype(mid):
+    if mid in _notetypes_with_import:
         return
     try:
-        ensure_stylesheet_import(mw.col, [note.mid])
-        _notetypes_with_import.add(note.mid)
+        ensure_stylesheet_import(mw.col, [mid])
+        _notetypes_with_import.add(mid)
     except Exception as error:  # colouring still works in the editor; only reviewing needs the import
         print("Color Coding Groups: could not add the stylesheet to the note type:", error)
+
+
+def _ensure_import_for_editor(editor):
+    _with_editor_notetype_id(editor, _ensure_import_for_notetype)
 
 
 def _run_colorizer(editor, init_call):
@@ -1754,11 +1782,13 @@ def performConversion(editor):
 
 
 def _editor_deck_name(editor):
-    """Name of the deck the editor's note belongs to (for a new note: the deck picked in the Add window)."""
+    """Name of the deck the editor's note belongs to (for a new note: the deck picked in the legacy Add window; the new
+    Add window keeps it in its page, so there it is None and a deck scope skips auto-colouring)."""
     card = getattr(editor, "card", None)
-    if card is None and editor.note is not None and editor.note.id:
-        cards = editor.note.cards()
-        card = cards[0] if cards else None
+    nid = _editor_note_id(editor)
+    if card is None and nid:
+        card_ids = mw.col.card_ids_of_note(nid)
+        card = mw.col.get_card(card_ids[0]) if card_ids else None
     if card is not None:
         deck_id = card.odid or card.did  # odid: the home deck of a card sitting in a filtered deck
     else:
