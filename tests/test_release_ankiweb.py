@@ -1,5 +1,6 @@
 import asyncio
 import contextlib
+import http.server
 import io
 import json
 import os
@@ -7,6 +8,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
 import zipfile
 from pathlib import Path
@@ -203,13 +205,76 @@ class DescriptionTests(unittest.TestCase):
         self.assertEqual(release.build_number("23.10.0"), 231000)
         self.assertEqual(release.build_number("-25.9.1"), 250901)
         self.assertEqual(release.build_number("24.11"), 241100)
+        self.assertEqual(release.build_number("26.09.0"), 260900)
+        self.assertEqual(release.build_number("26.05"), 260500)  # how the listing page writes a max
+
+    def test_the_max_is_read_from_the_listing_pages_version_range(self):
+        self.assertEqual(release.listed_max("23.10-26.05+"), "26.05")
+        self.assertEqual(release.listed_max("2.1.45-26.09"), "26.09")
+        for none in ("2.1.0+", "", None, "Supported"):
+            self.assertIsNone(release.listed_max(none), none)
+
+    def test_versions_are_normalised_to_the_shape_of_ankiwebs_form(self):
+        self.assertEqual(release.parse_version("26.9"), "26.09.0")
+        self.assertEqual(release.parse_version("26.09.0"), "26.09.0")
+        self.assertEqual(release.parse_version(" 26.10.5 "), "26.10.5")
+        for bad in ("26", "26.", "2.1.0", "26.09.0.1", "v26.09", "26.09-beta", "", "-26.09.0"):
+            with self.assertRaises(ValueError, msg=bad):
+                release.parse_version(bad)
+
+
+class RedirectHandler(http.server.BaseHTTPRequestHandler):
+    """Answers the download URL the way AnkiWeb does: a 303 to a URL that carries the listing's range."""
+    target_query = "t=1&minpt=231000&maxpt=260900&bidx=0"
+
+    def do_GET(self):
+        if self.path.startswith("/shared/download/"):
+            self.send_response(303)
+            self.send_header("Location", f"/svc/download-addon/1?{self.target_query}")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+        else:
+            body = zip_of({"__init__.py": b"x"})
+            self.send_response(200)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    def log_message(self, *args):
+        pass
+
+
+class ServedMaxBuildTests(unittest.TestCase):
+    def serve(self, query):
+        handler = type("Handler", (RedirectHandler,), {"target_query": query})
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), handler)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        patcher = mock.patch.object(release, "DOWNLOAD_URL", f"http://127.0.0.1:{server.server_port}/shared/download/1?v=2.1&p={{build}}")
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_the_max_is_read_from_the_redirect_target(self):
+        self.serve("t=1&minpt=231000&maxpt=260900&bidx=0")
+        self.assertEqual(release.served_max_build(260900), 260900)
+        self.assertEqual(sorted(release.fetch_served(260900)), ["__init__.py"])  # the package is still the redirect's body
+
+    def test_a_redirect_without_a_usable_max_is_none(self):
+        for query in ("t=1&minpt=231000&bidx=0", "maxpt=soon"):
+            self.serve(query)
+            self.assertIsNone(release.served_max_build(260900), query)
+
+    def test_an_unreachable_server_is_none(self):
+        with mock.patch.object(release, "DOWNLOAD_URL", "http://127.0.0.1:9/shared/download/1?p={build}"):
+            self.assertIsNone(release.served_max_build(260900, timeout=2))
 
 
 class JavaScriptSyntaxTests(unittest.TestCase):
     @unittest.skipUnless(shutil.which("node"), "node is not installed")
     def test_every_page_script_is_valid_javascript(self):
         scripts = {"read": release.JS_READ_FORM, "save": release.JS_SAVE, "where": release.JS_WHERE,
-                   "images": release.JS_IMAGES,
+                   "images": release.JS_IMAGES, "versions": release.JS_LISTED_VERSIONS, "set-max": release.JS_SET_MAX % (json.dumps(4), json.dumps("26.09.0")),
                    "fill": release.JS_FILL % (json.dumps("id-1"), json.dumps('a "quoted" 🎨 line\nnext \\ back'))}
         with tempfile.TemporaryDirectory() as folder:
             for name, code in scripts.items():
@@ -245,6 +310,34 @@ class JavaScriptSyntaxTests(unittest.TestCase):
         self.assertEqual(value["description"], "the description")
         self.assertTrue(value["ready"])
 
+    @unittest.skipUnless(shutil.which("node"), "node is not installed")
+    def test_set_max_writes_the_asked_input_and_tells_the_page(self):
+        """Runs JS_SET_MAX in node: only the input at the index changes, and it gets a bubbling `input` event."""
+        harness = ("var events = [], inputs = ['Title', 'tags', 'https://support', '23.10.0', '26.05.0'].map(function(v){\n"
+                   "  return {value: v, focus: function(){ events.push([this.value, 'focus']); },\n"
+                   "          blur: function(){ events.push([this.value, 'blur']); },\n"
+                   "          dispatchEvent: function(e){ events.push([this.value, e.type, e.bubbles]); }}; });\n"
+                   "function Event(type, init){ this.type = type; this.bubbles = !!(init && init.bubbles); }\n"
+                   "var document = {querySelectorAll: function(s){\n"
+                   "  return s === 'input[type=text], input:not([type])' ? inputs : []; }};\n"
+                   "var first = %s, second = %s;\n"
+                   "console.log(JSON.stringify({first: first, second: second, "
+                   "values: inputs.map(function(i){ return i.value; }), events: events}));\n"
+                   ) % (release.JS_SET_MAX % (json.dumps(4), json.dumps("26.09.0")),
+                        release.JS_SET_MAX % (json.dumps(9), json.dumps("26.09.0")))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "set-max.js"
+            path.write_text(harness, encoding="utf-8")
+            done = subprocess.run(["node", str(path)], capture_output=True, text=True)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        value = json.loads(done.stdout)
+        self.assertEqual(json.loads(value["first"]), {"value": "26.09.0"})
+        self.assertIn("no version input number 9", json.loads(value["second"])["error"])
+        self.assertEqual(value["values"], ["Title", "tags", "https://support", "23.10.0", "26.09.0"])
+        # focus, then the value with `input` and `change` (what made a Save keep the versions), then blur
+        self.assertEqual(value["events"], [["26.05.0", "focus"], ["26.09.0", "input", True],
+                                           ["26.09.0", "change", True], ["26.09.0", "blur"]])
+
     def test_script_results_are_parsed(self):
         self.assertEqual(release.script_value('Script result from tab 5 (https://x/y):\n{"a": 1}'), {"a": 1})
         self.assertEqual(release.script_value('{"a": 1}'), {"a": 1})
@@ -264,18 +357,31 @@ class FakeAnkiWeb:
     """Answers FoxMCP tool calls the way AnkiWeb's upload form and listing page would."""
 
     def __init__(self, package_size=111, description="old description", ready_after=0, extra_branches=0,
-                 save_works=True, serves_new=True, images_ok=True, fill_error=None, versions=("23.10.0", "26.05.0")):
+                 save_works=True, serves_new=True, images_ok=True, fill_error=None, versions=("23.10.0", "26.05.0"),
+                 max_lands=True, save_keeps_max=True, serves_old_max=False, info_stale=False):
         self.package_size, self.description, self.ready_after = package_size, description, ready_after
         self.extra_branches, self.save_works, self.serves_new = extra_branches, save_works, serves_new
         self.images_ok, self.fill_error, self.versions = images_ok, fill_error, versions
+        self.max_lands, self.save_keeps_max = max_lands, save_keeps_max  # does the input take the value / does Save keep it
+        self.serves_old_max = serves_old_max  # the form reads back fine but the download still advertises 26.05.0
+        self.info_stale, self.info_versions = info_stale, versions  # ... or the listing page keeps the old range
         self.calls, self.tabs, self.closed, self.reads = [], {}, [], 0
-        self.filled, self.saved = None, False
+        self.filled, self.saved, self.typed_max, self.fetched_builds = None, False, None, []
+        self.max_builds_asked = []
 
     def tools(self):
         return [tool for tool, _ in self.calls]
 
+    @property
+    def fetched_build(self):
+        return self.fetched_builds[-1]
+
+    def fetch_max(self, build):
+        self.max_builds_asked.append(build)
+        return 260500 if self.serves_old_max else release.build_number(self.versions[1])
+
     def fetch(self, build):
-        self.fetched_build = build
+        self.fetched_builds.append(build)
         return dict(FILES_NEW if (self.saved and self.save_works and self.serves_new) else FILES_OLD)
 
     async def __call__(self, tool, **args):
@@ -309,14 +415,26 @@ class FakeAnkiWeb:
             self.filled = {"package": package_id, "description": description}
             return {"file": ["colorcoding-groups.ankiaddon", self.package_size],
                     "descriptionUnits": len(description.encode("utf-16-le")) // 2}
+        if code.startswith("/*ankiweb:set-max*/"):
+            index, version = json.loads("[" + code.rsplit("})(", 1)[1][:-1] + "]")
+            assert index == 4, index  # the max of the single version pair: after title, tags, support, min
+            self.typed_max = version if self.max_lands else self.versions[1]
+            return {"value": self.typed_max}
         if code.startswith("/*ankiweb:save*/"):
             self.saved = True
             if self.save_works:
                 self.description = self.filled["description"]
+                if self.typed_max and self.save_keeps_max:
+                    self.versions = (self.versions[0], self.typed_max)
+                    if not self.info_stale:
+                        self.info_versions = self.versions
                 self.tabs[tab] = release.INFO_URL + "?cb=1"
             return {"clicked": True}
         if code.startswith("/*ankiweb:where*/"):
             return {"url": self.tabs[tab], "page": "Error: the file must be a zip"}
+        if code.startswith("/*ankiweb:versions*/"):  # the listing page writes 26.05.0 as 26.05
+            low, high = (version[:-2] if version.endswith(".0") else version for version in self.info_versions)
+            return {"ready": True, "versions": f"{low}-{high}+"}
         if code.startswith("/*ankiweb:images*/"):
             return {"images": [[f"https://raw.githubusercontent.com/x/{i}.png", self.images_ok] for i in range(N_IMAGES)]}
         raise AssertionError(code[:60])
@@ -325,7 +443,7 @@ class FakeAnkiWeb:
 class BrowserFlowTests(unittest.TestCase):
     def setUp(self):
         for name, value in (("POLL_S", 0), ("FORM_TIMEOUT_S", 0.05), ("SAVE_TIMEOUT_S", 0.05),
-                            ("SERVED_TIMEOUT_S", 0.05), ("IMAGES_TIMEOUT_S", 0.05)):
+                            ("SERVED_TIMEOUT_S", 0.05), ("IMAGES_TIMEOUT_S", 0.05), ("SETTLE_S", 0)):
             patcher = mock.patch.object(release, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
@@ -339,7 +457,8 @@ class BrowserFlowTests(unittest.TestCase):
 
     def publish(self, fake, **kwargs):
         kwargs.setdefault("confirm", lambda: True)
-        return asyncio.run(release.publish(fake, self.package, FILES_NEW, DESCRIPTION_NEW, fetch=fake.fetch, **kwargs))
+        return asyncio.run(release.publish(fake, self.package, FILES_NEW, DESCRIPTION_NEW, fetch=fake.fetch,
+                                           fetch_max=fake.fetch_max, **kwargs))
 
     def test_a_release_fills_saves_and_verifies_then_closes_every_tab(self):
         fake = FakeAnkiWeb()
@@ -348,6 +467,105 @@ class BrowserFlowTests(unittest.TestCase):
         self.assertEqual(fake.filled, {"package": "file-1", "description": DESCRIPTION_NEW})
         self.assertEqual(fake.fetched_build, 260500)  # from the form's max version
         self.assertEqual(sorted(fake.closed), sorted(fake.tabs))  # every tab it opened is closed
+
+    def test_without_max_version_the_version_range_is_never_touched(self):
+        fake = FakeAnkiWeb()
+        self.publish(fake)
+        self.assertIsNone(fake.typed_max)
+        self.assertEqual(fake.versions, ("23.10.0", "26.05.0"))
+
+    def test_max_version_is_set_saved_and_verified_for_that_build(self):
+        fake = FakeAnkiWeb()
+        self.assertEqual(self.publish(fake, max_version="26.09.0"), "published")
+        self.assertEqual(fake.versions, ("23.10.0", "26.09.0"))
+        self.assertEqual(set(fake.fetched_builds), {260900})  # never the old 260500: verification is for the new build
+        self.assertEqual(set(fake.max_builds_asked), {260900})
+        self.assertEqual(sorted(fake.closed), sorted(fake.tabs))
+
+    def test_a_download_that_still_advertises_the_old_max_is_reported_though_the_form_reads_back_fine(self):
+        with self.assertRaisesRegex(release.ReleaseError,
+                                    "(?s)published, but verification failed.*advertises max build 260500, not 260900"):
+            self.publish(FakeAnkiWeb(serves_old_max=True), max_version="26.09.0")
+
+    def test_a_listing_page_that_kept_the_old_range_is_reported_though_the_form_reads_back_fine(self):
+        """The External Editor Save of 2026-12-14: package and description stored, the Anki versions not."""
+        with self.assertRaisesRegex(release.ReleaseError,
+                                    "(?s)published, but verification failed.*Supported Anki versions '23.10-26.05\\+', not up to 26.09.0"):
+            self.publish(FakeAnkiWeb(info_stale=True), max_version="26.09.0")
+
+    def test_the_max_is_set_after_the_package_is_attached_and_settled_before_save(self):
+        sleeps = []
+
+        async def fake_sleep(seconds):
+            sleeps.append(seconds)
+
+        fake = FakeAnkiWeb()
+        with mock.patch.object(release, "SETTLE_S", 1.5), mock.patch.object(release.asyncio, "sleep", fake_sleep):
+            self.publish(fake, max_version="26.09.0")
+        order = [name for tool, args in fake.calls for name in ("fill", "set-max", "save")
+                 if tool == "content_execute_script" and args["code"].startswith(f"/*ankiweb:{name}*/")]
+        self.assertEqual(order, ["fill", "set-max", "save"])
+        self.assertEqual(sleeps.count(1.5), 2)  # between fill and set-max, and between set-max and save
+
+    def test_without_max_version_the_download_range_is_not_asked(self):
+        fake = FakeAnkiWeb()
+        self.publish(fake)
+        self.assertEqual(fake.max_builds_asked, [])
+
+    def test_a_new_max_alone_is_not_nothing_to_release(self):
+        fake = FakeAnkiWeb(description=DESCRIPTION_NEW)
+        fake.saved = True  # package and description already match, only the max differs
+        self.assertEqual(self.publish(fake, max_version="26.09.0"), "published")
+        self.assertEqual(fake.versions[1], "26.09.0")
+
+    def test_the_max_already_there_changes_nothing(self):
+        fake = FakeAnkiWeb(description=DESCRIPTION_NEW)
+        fake.saved = True
+        self.assertEqual(self.publish(fake, max_version="26.05.0"), "unchanged")  # the listing already has this max
+        self.assertIsNone(fake.typed_max)
+
+    def test_a_dry_run_sets_the_max_in_the_form_but_never_saves_it(self):
+        fake = FakeAnkiWeb()
+        self.assertEqual(self.publish(fake, dry_run=True, max_version="26.09.0"), "dry-run")
+        self.assertEqual(fake.typed_max, "26.09.0")
+        self.assertFalse(fake.saved)
+        self.assertEqual(fake.versions, ("23.10.0", "26.05.0"))
+
+    def test_a_max_that_does_not_land_in_the_form_stops_before_saving(self):
+        fake = FakeAnkiWeb(max_lands=False)
+        with self.assertRaisesRegex(release.ReleaseError, "max version did not land"):
+            self.publish(fake, max_version="26.09.0")
+        self.assertFalse(fake.saved)
+        self.assertEqual(sorted(fake.closed), sorted(fake.tabs))
+
+    def test_a_max_that_ankiweb_does_not_keep_is_reported_after_saving(self):
+        with self.assertRaisesRegex(release.ReleaseError, "(?s)published, but verification failed.*reads back as 26.05.0, not 26.09.0"):
+            self.publish(FakeAnkiWeb(save_keeps_max=False), max_version="26.09.0")
+
+    def test_a_max_below_the_min_is_refused_before_touching_the_form(self):
+        fake = FakeAnkiWeb()
+        with self.assertRaisesRegex(release.ReleaseError, "below the listing's min version 23.10.0"):
+            self.publish(fake, max_version="22.12.0")
+        self.assertIsNone(fake.filled)
+        self.assertFalse(fake.saved)
+
+    def test_check_sync_wants_the_listing_to_have_the_max_when_asked(self):
+        fake = FakeAnkiWeb(description=DESCRIPTION_NEW)
+        fake.saved = True
+        def check(fake, **kwargs):
+            return asyncio.run(release.check_sync(fake, FILES_NEW, DESCRIPTION_NEW, fetch=fake.fetch,
+                                                  fetch_max=fake.fetch_max, **kwargs))
+
+        self.assertEqual(check(fake), [])
+        self.assertEqual(check(fake, max_version="26.05.0"), [])
+        self.assertEqual(len(check(fake, max_version="26.09.0")), 1)
+        self.assertIsNone(fake.typed_max)  # checking never touches the form
+        raised = FakeAnkiWeb(description=DESCRIPTION_NEW, versions=("23.10.0", "26.09.0"))
+        raised.saved = True
+        self.assertEqual(check(raised, max_version="26.09.0"), [])
+        stale = FakeAnkiWeb(description=DESCRIPTION_NEW, versions=("23.10.0", "26.09.0"), serves_old_max=True)
+        stale.saved = True
+        self.assertEqual(len(check(stale, max_version="26.09.0")), 1)  # form says 26.09.0, the download says 26.05.0
 
     def test_a_dry_run_fills_the_form_but_never_presses_save(self):
         fake = FakeAnkiWeb()
@@ -432,6 +650,16 @@ class CommandLineTests(unittest.TestCase):
         with mock.patch.object(release, "load_foxmcp_client"), mock.patch.object(sys, "stdin", io.StringIO("")), \
                 mock.patch.object(release, "say"):
             self.assertEqual(release.main([]), 3)
+
+    def test_max_version_is_parsed_and_normalised(self):
+        self.assertEqual(release.parse_args(["--max-version", "26.9"]).max_version, "26.09.0")
+        self.assertIsNone(release.parse_args([]).max_version)
+        self.assertEqual(release.parse_args(["--check", "--max-version", "26.09.0"]).max_version, "26.09.0")
+
+    def test_a_malformed_max_version_and_one_for_pull_description_are_refused(self):
+        for argv in (["--max-version", "nine"], ["--pull-description", "--max-version", "26.09.0"]):
+            with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+                release.parse_args(argv)
 
     def test_modes_are_exclusive(self):
         with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):

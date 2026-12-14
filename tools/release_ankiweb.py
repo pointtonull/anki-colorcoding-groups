@@ -3,6 +3,7 @@
 
     python3 tools/release_ankiweb.py                 # release HEAD: checks, publish, verify (asks before saving)
     python3 tools/release_ankiweb.py --dry-run       # everything except pressing Save
+    python3 tools/release_ankiweb.py --max-version 26.09.0   # release, raising the listing's Anki max to 26.09.0
     python3 tools/release_ankiweb.py --check         # change nothing: is AnkiWeb in sync with HEAD and DESCRIPTION.md?
     python3 tools/release_ankiweb.py --pull-description   # adopt the live description into DESCRIPTION.md
 
@@ -18,9 +19,11 @@ commit, push, release. The package is `git archive HEAD`, so only committed file
      ~/Documents/Projects/Automate/docs/foxmcp.md), shows what would change against the live listing and asks
      "Publish? [y/N]" (--yes answers it; a non-interactive run needs --yes: confirm with the owner first, it changes
      a public listing);
-  6. attaches the package, sets the description, presses Save (the version range is left as it is);
-  7. verifies: AnkiWeb serves the same files as HEAD (compared file by file), the description reads back equal, and
-     the listing page's images render.
+  6. attaches the package, sets the description, presses Save (the version range is left as it is, except the max
+     when --max-version is given);
+  7. verifies: AnkiWeb serves the same files as HEAD (compared file by file), the description reads back equal, the
+     listing page's images render and, with --max-version, the listing page ("Supported Anki versions"), the form and
+     the download redirect (`maxpt=`) all show that max.
 Every wait is bounded and says what never appeared; the tab is closed on every way out. If nothing differs from the
 live listing it says so and stops (--force publishes anyway).
 
@@ -44,6 +47,7 @@ import sys
 import tempfile
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -63,6 +67,8 @@ FORM_TIMEOUT_S = 40  # the upload form to render
 SAVE_TIMEOUT_S = 60  # AnkiWeb to accept the upload
 SERVED_TIMEOUT_S = 90  # AnkiWeb to serve the new package
 IMAGES_TIMEOUT_S = 30  # the listing page's images to render
+SETTLE_S = 1.5  # between attaching the package, setting the max version and pressing Save: a Save that came right after
+#                 the three once kept the package and description but dropped the version fields (External Editor, 2026-12-14)
 FOXMCP_PYTHON = Path(os.environ.get("FOXMCP_PYTHON") or Path.home() / ".local/share/foxmcp/venv/bin/python")
 FOXMCP_CLIENT_DIR = Path(os.environ.get("FOXMCP_CLIENT_DIR") or Path.home() / "bin")
 
@@ -233,6 +239,25 @@ def build_number(version):
     return parts[0] * 10000 + parts[1] * 100 + parts[2]
 
 
+RE_VERSION = re.compile(r"^(\d{2})\.(\d{1,2})(?:\.(\d+))?$")
+
+
+def parse_version(text):
+    """'26.9' or '26.09.0' -> '26.09.0', the shape AnkiWeb's version fields show. ValueError for anything else."""
+    match = RE_VERSION.match(text.strip())
+    if not match:
+        raise ValueError(f"{text!r} is not an Anki version like 26.09 or 26.09.0")
+    year, month, patch = match.groups()
+    return f"{year}.{int(month):02d}.{int(patch or 0)}"
+
+
+def _version_arg(text):
+    try:
+        return parse_version(text)
+    except ValueError as error:
+        raise argparse.ArgumentTypeError(str(error)) from None
+
+
 def fetch_served(build, timeout=30):
     """The files AnkiWeb serves to an Anki of this build, {name: bytes}, or None if it serves nothing readable."""
     request = urllib.request.Request(DOWNLOAD_URL.format(build=build), headers={"User-Agent": "release_ankiweb"})
@@ -240,6 +265,19 @@ def fetch_served(build, timeout=30):
         with urllib.request.urlopen(request, timeout=timeout, context=_ssl_context()) as response:
             return read_package(response.read())
     except (urllib.error.URLError, OSError, zipfile.BadZipFile):
+        return None
+
+
+def served_max_build(build, timeout=30):
+    """The max build the listing's download advertises to an Anki of this build, or None. AnkiWeb answers the download
+    URL with a redirect to `.../download-addon/<id>?t=..&minpt=231000&maxpt=260500&bidx=0`: the listing's own range
+    (seen 2026-12-14, undocumented). It is the one server-side proof of the max: the package comes back for any `build`."""
+    request = urllib.request.Request(DOWNLOAD_URL.format(build=build), headers={"User-Agent": "release_ankiweb"})
+    try:
+        with urllib.request.urlopen(request, timeout=timeout, context=_ssl_context()) as response:
+            query = urllib.parse.parse_qs(urllib.parse.urlsplit(response.geturl()).query)
+        return int(query["maxpt"][0])
+    except (urllib.error.URLError, OSError, KeyError, IndexError, ValueError):
         return None
 
 
@@ -270,6 +308,23 @@ JS_FILL = """/*ankiweb:fill*/(async function(packageId, description){
   return JSON.stringify({file: input.files.length ? [input.files[0].name, input.files[0].size] : null,
                          descriptionUnits: area.value.length});
 })(%s, %s)"""
+
+JS_SET_MAX = """/*ankiweb:set-max*/(function(index, version){
+  var inputs = document.querySelectorAll('input[type=text], input:not([type])'), input = inputs[index];
+  if (!input) { return JSON.stringify({error: 'no version input number ' + index + ' on the form'}); }
+  input.focus();
+  input.value = version;
+  input.dispatchEvent(new Event('input', {bubbles: true}));
+  input.dispatchEvent(new Event('change', {bubbles: true}));
+  input.blur();
+  return JSON.stringify({value: input.value});
+})(%s, %s)"""
+
+# What the listing page says: "Supported Anki versions:\n23.10-26.05+ (Updated 2026-11-12)" (it renders late).
+JS_LISTED_VERSIONS = """/*ankiweb:versions*/(function(){
+  var text = document.body ? document.body.innerText : '', match = /Supported Anki versions:\\s*(\\S+)/.exec(text);
+  return JSON.stringify({ready: text.indexOf('Supported Anki versions') >= 0, versions: match ? match[1] : null});
+})()"""
 
 JS_SAVE = """/*ankiweb:save*/(function(){
   var buttons = document.querySelectorAll('button');
@@ -333,7 +388,8 @@ async def wait_until(what, probe, accept, timeout):
 
 
 async def read_form(call, tab):
-    """The upload form's state, once it has rendered: {title, url, description, branch: (min, max)}."""
+    """The upload form's state, once it has rendered: {title, url, description, branch: (min, max), max_index}
+    (`max_index`: the max version's place among the form's text inputs)."""
     def populated(value):  # rendered, and filled with the listing's current title and versions
         texts = value["texts"]
         return value["ready"] and len(texts) >= 5 and all(text.strip() for text in texts[:1] + texts[3:])
@@ -347,7 +403,8 @@ async def read_form(call, tab):
     branches = [(texts[i], texts[i + 1]) for i in range(3, len(texts), 2)]
     if len(branches) != 1:
         raise ReleaseError(f"the listing has {len(branches)} version branches; this script handles one")
-    return {"title": texts[0], "url": form["url"], "description": form["description"], "branch": branches[0]}
+    return {"title": texts[0], "url": form["url"], "description": form["description"], "branch": branches[0],
+            "max_index": len(texts) - 1}
 
 
 async def fill_form(call, tab, package_path, description):
@@ -361,6 +418,19 @@ async def fill_form(call, tab, package_path, description):
         raise ReleaseError(f"the package did not attach to the form (form says {filled['file']}, expected {expected} bytes)")
     if filled["descriptionUnits"] != len(description.encode("utf-16-le")) // 2:
         raise ReleaseError("the description did not land in the form intact")
+
+
+async def set_max_version(call, tab, index, version):
+    """Put `version` in the max-version input (number `index` of the form's text inputs) and prove it stuck."""
+    done = await run_script(call, tab, JS_SET_MAX % (json.dumps(index), json.dumps(version)))
+    if done.get("error"):
+        raise ReleaseError(done["error"])
+    try:
+        landed = build_number(done["value"]) == build_number(version)
+    except ValueError:
+        landed = False
+    if not landed:
+        raise ReleaseError(f"the max version did not land in the form (it holds {done['value']!r}, wanted {version!r})")
 
 
 async def press_save(call, tab):
@@ -377,17 +447,23 @@ async def press_save(call, tab):
         raise ReleaseError(f"Save did not go through. {error}") from None
 
 
-async def verify(call, files, description, build, fetch=fetch_served):
-    """Prove the listing now matches. Returns a list of problems (empty: all good)."""
+async def verify(call, files, description, build, fetch=fetch_served, max_version=None, fetch_max=served_max_build):
+    """Prove the listing now matches. Returns a list of problems (empty: all good). `build` is the Anki build the
+    package is fetched for. With `max_version` the listing's max must also read back as that (compared as build
+    numbers, because AnkiWeb normalises the text) and the download must advertise it (`served_max_build`)."""
     problems = []
     want = hashes(files)
+    want_max = build_number(max_version) if max_version else None
     deadline = time.monotonic() + SERVED_TIMEOUT_S
     while True:
         served = await asyncio.to_thread(fetch, build)
         got = hashes(served) if served else None
-        if got == want or time.monotonic() > deadline:
+        advertised = await asyncio.to_thread(fetch_max, build) if want_max else None
+        if (got == want and (not want_max or (advertised or 0) >= want_max)) or time.monotonic() > deadline:
             break
         await asyncio.sleep(POLL_S * 4)
+    if want_max and (advertised or 0) < want_max:
+        problems.append(f"AnkiWeb's download advertises max build {advertised}, not {want_max} (the form may read back fine)")
     if got is None:
         problems.append("AnkiWeb serves no readable package")
     elif got != want:
@@ -395,6 +471,8 @@ async def verify(call, files, description, build, fetch=fetch_served):
         problems.append(f"AnkiWeb's package differs from HEAD (missing {added}, extra {removed}, changed {changed})")
     async with background_tab(call, UPLOAD_URL) as tab:
         form = await read_form(call, tab)
+    if max_version and build_number(form["branch"][1]) != build_number(max_version):
+        problems.append(f"the max version reads back as {form['branch'][1]}, not {max_version}")
     if normalize(form["description"]) != normalize(description):
         problems.append("the description read back from AnkiWeb differs from DESCRIPTION.md:\n"
                         + unified(description, form["description"], DESCRIPTION_FILE, "AnkiWeb"))
@@ -413,12 +491,41 @@ async def verify(call, files, description, build, fetch=fetch_served):
         bad = [src for src, ok in shown["images"] if not ok]
         if bad or len(shown["images"]) < wanted:
             problems.append(f"{len(shown['images'])} of {wanted} images on the listing page, not rendering: {bad}")
+        if max_version:  # the form's read-back is not proof (a Save once dropped the versions): the listing page is
+            async def versions():
+                return await run_script(call, tab, JS_LISTED_VERSIONS)
+
+            try:
+                listed = await wait_until("the listing page's supported versions", versions, lambda v: v["ready"],
+                                          IMAGES_TIMEOUT_S)
+            except ReleaseError:
+                listed = await versions()
+            shown_max = listed_max(listed["versions"])
+            if shown_max is None or build_number(shown_max) != want_max:
+                problems.append(f"the listing page shows Supported Anki versions {listed['versions']!r}, "
+                                f"not up to {max_version}")
     return problems
 
 
-def describe_changes(files, served, description, live_description):
+def listed_max(text):
+    """The max of the listing page's 'Supported Anki versions' value ('23.10-26.05+' -> '26.05'), or None."""
+    match = re.match(r"^[\d.]+-([\d.]+)\+?$", text or "")
+    return match.group(1) if match else None
+
+
+def max_version_line(live_max, max_version):
+    """The summary line for the max version, or None when it is not being changed."""
+    if not max_version or build_number(live_max) == build_number(max_version):
+        return None
+    return f"max version: {live_max} -> {max_version}"
+
+
+def describe_changes(files, served, description, live_description, live_max=None, max_version=None):
     """Human-readable differences between what would be published and what is live."""
     lines = []
+    line = max_version_line(live_max, max_version) if live_max else None
+    if line:
+        lines.append(line)
     if served is None:
         lines.append("package: could not read what AnkiWeb serves, so it will be replaced")
     else:
@@ -438,46 +545,66 @@ def describe_changes(files, served, description, live_description):
 
 
 async def publish(call, package_path, files, description, *, dry_run=False, force=False, confirm=lambda: True,
-                  fetch=fetch_served):
-    """Fill the form and (unless dry_run) save it. Returns 'unchanged', 'dry-run' or 'published'."""
+                  fetch=fetch_served, max_version=None, fetch_max=served_max_build):
+    """Fill the form and (unless dry_run) save it. Returns 'unchanged', 'dry-run' or 'published'. With `max_version`
+    the listing's max Anki version is set to it, and afterwards both the form and the download must show it."""
     async with background_tab(call, UPLOAD_URL) as tab:
         form = await read_form(call, tab)
-        build = build_number(form["branch"][1])
-        say(f"Listing: {form['title']!r}, versions {form['branch'][0]} to {form['branch'][1]} (left as they are)")
+        live_min, live_max = form["branch"]
+        if max_version and build_number(max_version) < build_number(live_min):
+            raise ReleaseError(f"--max-version {max_version} is below the listing's min version {live_min}")
+        build = build_number(max_version or live_max)
+        raising = max_version_line(live_max, max_version) is not None
+        say(f"Listing: {form['title']!r}, versions {live_min} to {live_max}"
+            + (f", max becomes {max_version}" if raising else " (left as they are)"))
         served = await asyncio.to_thread(fetch, build)
-        for line in describe_changes(files, served, description, form["description"]):
+        for line in describe_changes(files, served, description, form["description"], live_max, max_version):
             say("  " + line)
         same = served is not None and hashes(served) == hashes(files) \
-            and normalize(form["description"]) == normalize(description)
+            and normalize(form["description"]) == normalize(description) and not raising
         if same and not force:
             say("Nothing to release: AnkiWeb already serves this commit's package and description (--force to publish anyway).")
             return "unchanged"
         await fill_form(call, tab, package_path, description)
-        say("Form filled: package attached, description set.")
+        if raising:  # after the package is attached, and not in the same breath (see SETTLE_S)
+            await asyncio.sleep(SETTLE_S)
+            await set_max_version(call, tab, form["max_index"], max_version)
+        say("Form filled: package attached, description set" + (f", max version {max_version}." if raising else "."))
         if dry_run:
             say("Dry run: not pressing Save.")
             return "dry-run"
         if not confirm():
             raise ReleaseError("not confirmed; nothing was published")
+        if raising:
+            await asyncio.sleep(SETTLE_S)
         await press_save(call, tab)
         say("Saved.")
-    problems = await verify(call, files, description, build, fetch)
+    problems = await verify(call, files, description, build, fetch, max_version if raising else None, fetch_max)
     if problems:
         raise ReleaseError("published, but verification failed:\n  - " + "\n  - ".join(problems))
-    say("Verified: AnkiWeb serves exactly this commit, the description reads back equal, the images render.")
+    say("Verified: AnkiWeb serves exactly this commit"
+        + (f", the listing page, the form and the download all show max {max_version} (build {build})" if raising else "")
+        + ", the description reads back equal, the images render.")
     return "published"
 
 
-async def check_sync(call, files, description, fetch=fetch_served):
-    """Compare AnkiWeb with HEAD and DESCRIPTION.md without changing anything. Returns the problems."""
+async def check_sync(call, files, description, fetch=fetch_served, max_version=None, fetch_max=served_max_build):
+    """Compare AnkiWeb with HEAD and DESCRIPTION.md (and the listing's max version, form and download, when
+    `max_version` is given) without changing anything. Returns the problems."""
     async with background_tab(call, UPLOAD_URL) as tab:
         form = await read_form(call, tab)
-    served = await asyncio.to_thread(fetch, build_number(form["branch"][1]))
-    lines = describe_changes(files, served, description, form["description"])
+    live_max = form["branch"][1]
+    build = build_number(max_version or live_max)
+    served = await asyncio.to_thread(fetch, build)
+    lines = describe_changes(files, served, description, form["description"], live_max, max_version)
+    advertised = await asyncio.to_thread(fetch_max, build) if max_version else None
+    if max_version and (advertised or 0) < build:
+        lines.append(f"download: advertises max build {advertised}, wanted {build}")
     for line in lines:
         say("  " + line)
     in_sync = served is not None and hashes(served) == hashes(files) \
-        and normalize(form["description"]) == normalize(description)
+        and normalize(form["description"]) == normalize(description) and not max_version_line(live_max, max_version) \
+        and (not max_version or (advertised or 0) >= build)
     return [] if in_sync else ["AnkiWeb is not in sync with HEAD and DESCRIPTION.md"]
 
 
@@ -564,9 +691,15 @@ def parse_args(argv=None):
     mode.add_argument("--pull-description", action="store_true", help="write the live description into DESCRIPTION.md")
     parser.add_argument("--yes", action="store_true", help="publish without asking (the owner must have said so)")
     parser.add_argument("--force", action="store_true", help="publish even if AnkiWeb already matches")
+    parser.add_argument("--max-version", type=_version_arg, metavar="VERSION",
+                        help="set the listing's max Anki version (like 26.09 or 26.09.0) and verify the package for that "
+                             "build; with --check, also require the listing to have it. Default: leave the range as it is")
     parser.add_argument("--skip-checks", action="store_true", help="skip the in-Anki checks (unit tests and syntax still run)")
     parser.add_argument("--timeout", type=int, default=420, help="seconds for the whole browser part (default: %(default)s)")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.pull_description and args.max_version:
+        parser.error("--max-version does not apply to --pull-description")
+    return args
 
 
 def main(argv=None):
@@ -624,13 +757,15 @@ def _main(args):
             return 2
 
         if args.check:
-            problems = with_browser(fx, lambda call: check_sync(call, files, description), args.timeout)
+            problems = with_browser(fx, lambda call: check_sync(call, files, description, max_version=args.max_version),
+                                    args.timeout)
             say("In sync." if not problems else "\n".join(problems))
             return 1 if problems else 0
 
         confirm = (lambda: True) if args.yes else confirm_prompt
         outcome = with_browser(fx, lambda call: publish(call, package, files, description, dry_run=args.dry_run,
-                                                        force=args.force, confirm=confirm), args.timeout)
+                                                        force=args.force, confirm=confirm,
+                                                        max_version=args.max_version), args.timeout)
         say(f"Result: {outcome}")
         return 0
 

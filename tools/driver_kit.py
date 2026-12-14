@@ -17,12 +17,13 @@ Nothing here waits forever, so a run never needs a person to unstick it:
     failure, instead of freezing the run.
 The verdict is the `done` file next to the log: "ok" or "failed".
 """
+import contextlib
 import os
 import time
 import traceback
 
 from aqt import gui_hooks, mw
-from PyQt6.QtCore import QTimer
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import QApplication, QLabel, QMessageBox, QProgressDialog
 
 LOG = os.environ["COLORCODING_SHOTS_LOG"]
@@ -159,6 +160,22 @@ def exposed(widget):
     """True once the window is really on screen (shown, not just constructed)."""
     handle = widget.windowHandle()
     return widget.isVisible() and handle is not None and handle.isExposed()
+
+
+@contextlib.contextmanager
+def legacy_editor():
+    """Open the windows inside this block (`dialogs.open("Browser", mw)`, `mw.onEditCurrent()`) with no modifier key down.
+    Anki opens its new editor (`NewEditor`, which has no `.note`) in a Browser or Edit Current window when the Shift key
+    is down at that moment, or when the SVELTE_EDITOR experiment is on and Shift is not. It reads Shift through
+    `mw.app.keyboardModifiers()`, the modifiers of the last event Qt saw, so without this the person at the keyboard
+    decides which editor a run exercises, and a run that opens the Browser while Shift is held fails. The add-on does not
+    support NewEditor yet (TODO.md: colorize_all_fields), so the checks pin the legacy `Editor`."""
+    app = mw.app
+    app.keyboardModifiers = lambda: Qt.KeyboardModifier.NoModifier  # shadows Qt's static method on this instance only
+    try:
+        yield
+    finally:
+        del app.keyboardModifiers
 
 
 def run(scenario):

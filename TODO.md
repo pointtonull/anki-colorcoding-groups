@@ -4,7 +4,6 @@ project: anki-colorcoding-groups
 
 # Current
 
-- [-] Suggest/Reorganize: send confirmation: add a "Don't ask again" checkbox, remembered per service host
 - [ ] Suggest colours: make it idempotent, so repeated runs don't produce different colours for the same group
 - [ ] is the extension installed in this mac's anki?
 - [ ] I created other anki extensions, let's create tasks to explore/update all of them
@@ -15,6 +14,7 @@ project: anki-colorcoding-groups
 - [ ] Reorganize: after applying a reorganization, offer to apply new schema on all decks
 - [ ] Reorganize: show a dry-run preview of proposed moves before applying
 - [x] Create project Anki Extensions, move this project as a subproject there
+- [x] Suggest/Reorganize: send confirmation: add a "Don't ask again" checkbox, remembered per service host
 
 # Backlog
 

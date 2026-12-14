@@ -88,6 +88,10 @@ Harness rules learnt the hard way — keep them:
   *takes input* under a modal one, click the QWindow (`QTest.mouseClick(w.windowHandle(), button, mods, pos)`): the
   `QTest.mouseClick(widget)` overload delivers straight to the widget and passes even when Qt would discard the click.
 - Anki's media server lets a webview cache a stylesheet for 10 s; tests that re-render after a colour change wait it out.
+- Open a Browser or Edit Current window inside `kit.legacy_editor()`. Anki gives them `NewEditor` (no `.note`, which the
+  add-on does not support yet) when Shift is down at that moment, which is whoever is at the keyboard, so a run failed at
+  random with `'NewEditor' object has no attribute 'note'`. The integration driver's `open_browser()` does it and checks
+  the class.
 - After touching `tools/`, run `python3 tools/check_harness.py` (~2 min).
 - `COLORCODING_CHECK_TLS=1 python3 tools/check_in_anki.py` adds one opt-in check that needs the internet: Anki's own
   Python reaches `api.openai.com` over https and gets 401 (no key). Run it when touching `embeddings.py`'s TLS code.
@@ -112,13 +116,25 @@ Listed at https://ankiweb.net/shared/info/267803161 (code `267803161`, Carlos's 
    changes against the live listing, and a prompt. **Confirm with Carlos before pressing `y` or passing `--yes`: it changes
    a public listing.** A non-interactive run (how Claude runs it) needs `--yes` and exits 3 without it. Afterwards it
    verifies that AnkiWeb serves the same files as HEAD, that the description reads back equal and that the images render.
-   `--skip-checks` is for a description-only fix; `--force` publishes when nothing differs.
+   `--skip-checks` is for a description-only fix; `--force` publishes when nothing differs. The version range is left as
+   it is unless you pass `--max-version 26.09` (→ `26.09.0`, the listing's Anki max, e.g. when a new Anki ships; `just
+   release --max-version 26.09`): the field is set after the package is attached, and after Save the max must show on the
+   listing page ("Supported Anki versions"), read back in the form and in the download redirect's `maxpt`. `--check`
+   with it also requires the listing to have that max; `--dry-run` sets the field and never saves. Not yet run for real:
+   the first real Save is the proof that AnkiWeb keeps the max (see below).
 5. What it learnt, in case AnkiWeb or FoxMCP change under it: the form's text inputs take plain `el.value = …` plus an
-   `input` event; version fields are normalised to `x.y.0` and left as they are (23.10 → 26.05, no `-` cap); the download URL
-   `https://ankiweb.net/shared/download/267803161?v=2.1&p=<build>` needs an integer build number (`260500` for 26.05.0) and no
-   login; the `content_execute_script` sandbox rejects `Array.prototype.find.call(NodeList, fn)` (use `for` loops); a
-   package is attached with `content_load_file` + `DataTransfer`. Every publish uploads the package, even for a
-   description-only change.
+   `input` event; version fields are normalised to `x.y.0` and left as they are unless `--max-version` (23.10 → 26.05, no
+   `-` cap); the download URL `https://ankiweb.net/shared/download/267803161?v=2.1&p=<build>` needs an integer build number
+   (`260500` for 26.05.0) and no login. On 2026-12-14, with one branch, `p=260500`, `260900`, `260905` and `270100` all got
+   the same package, and the download redirects to `/svc/shared/download-addon/267803161?...&minpt=231000&maxpt=260500`
+   (the listing's own range), so a fetch "for build N" alone proves nothing about the max. The version inputs have no
+   `type`, so the max is the last of `input[type=text], input:not([type])` (index 4; setting it on the live form worked,
+   without saving). A Save once kept the package and description but dropped the Anki versions (External Editor,
+   2026-12-14) when everything was set in one script: the form's read-back is not proof, the listing page is, so the max is
+   set after attaching the package, with `input` + `change` + focus/blur, `SETTLE_S` before and after. The
+   `content_execute_script` sandbox rejects `Array.prototype.find.call(NodeList, fn)` (use `for` loops); a package is
+   attached with `content_load_file` + `DataTransfer`. Every publish uploads the package, even for a description-only
+   change.
 
 ## Ground rules
 

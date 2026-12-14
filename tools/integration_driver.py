@@ -216,11 +216,21 @@ def scenario():
 
     # --- menus ---------------------------------------------------------------------------------------------
     kit.step("menus")
+
+    def open_browser():
+        """The Browser with Anki's legacy editor, whatever key is down (kit.legacy_editor); fails the run if it is not."""
+        with kit.legacy_editor():
+            window = dialogs.open("Browser", mw)
+        editor_class = type(window.editor).__name__
+        check("the Browser opened with the legacy editor, not NewEditor (Shift down or the experiment on)",
+              editor_class == "Editor", editor_class)
+        return window
+
     menu = QMenu()
     cc.on_deck_options_menu(menu, demo)
     texts = [action.text() for action in menu.actions()]
     check("deck options menu has both entries", sum("Color Coding" in text for text in texts) == 2, texts)
-    browser = dialogs.open("Browser", mw)
+    browser = open_browser()
     yield kit.wait(lambda: kit.exposed(browser), "the Browser to appear on screen")
     texts = [action.text() for action in browser.form.menu_Notes.actions()]
     check("browser Notes menu has both entries", sum("Color Coding" in text for text in texts) == 2, texts)
@@ -258,7 +268,7 @@ def scenario():
     add_window.close()
     yield kit.wait(lambda: gone(add_window), "the Add window to close")
 
-    browser = dialogs.open("Browser", mw)
+    browser = open_browser()
     yield kit.wait(lambda: kit.exposed(browser), "the Browser to appear on screen")
     browser.search_for(f"nid:{n1}")
     yield kit.wait(lambda: browser.editor.note is not None and browser.editor.note.id == n1,
@@ -271,10 +281,14 @@ def scenario():
     col.decks.select(demo)
     mw.moveToState("review")
     yield kit.wait(lambda: mw.state == "review" and mw.reviewer.card is not None, "the reviewer to show a card", 20000)
-    mw.onEditCurrent()
+    with kit.legacy_editor():
+        mw.onEditCurrent()
     yield kit.wait(lambda: any(type(w).__name__ == "EditCurrent" and kit.exposed(w) for w in QApplication.topLevelWidgets()),
                    "Edit Current to appear on screen")
     edit_current = next(w for w in QApplication.topLevelWidgets() if type(w).__name__ == "EditCurrent" and kit.exposed(w))
+    editor_class = type(edit_current.editor).__name__
+    check("Edit Current opened with the legacy editor, not NewEditor (Shift down or the experiment on)",
+          editor_class == "Editor", editor_class)
     yield kit.js_until(edit_current.editor.web, FIELDS_READY_JS, "Edit Current's fields to render", 20000)
     yield from toolbar("Edit Current window", edit_current.editor)
     edit_current.close()
@@ -539,7 +553,7 @@ def scenario():
     plain_note = col.new_note(basic)
     plain_note["Front"], plain_note["Back"] = "Ada Lovelace used the Zephyrine engine", ""
     col.add_note(plain_note, demo)
-    browser = dialogs.open("Browser", mw)
+    browser = open_browser()
     yield kit.wait(lambda: kit.exposed(browser), "the Browser to appear on screen")
 
     def open_note(nid):
