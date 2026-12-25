@@ -1762,7 +1762,47 @@ def _ensure_import_for_editor(editor):
     _with_editor_notetype_id(editor, _ensure_import_for_notetype)
 
 
-def _run_colorizer(editor, init_call):
+# The new editor's page loads a note asynchronously (its `loadNote` returns a promise), yet Anki fires
+# `editor_did_load_note` as soon as it has made the call, before the page has put the note's fields on screen. A
+# colouring run then lands on the fields of the note being replaced (or on none: the first note of a window only works
+# because `initializeAllFields` retries while there are no fields at all). Changing fields mid-load is also unsafe by
+# the page's code (not observed): `updateField` stores a field's content in the note the page is loading by then, so
+# the old note's text could end up in the new one. This wraps the page's `loadNote` so that it keeps the promise of the
+# latest load (`__colorCodingLoad`), which the colouring waits for. Installed from `editor_did_init`, before the first
+# note is loaded; harmless to install twice.
+_WATCH_LOADS_JS = """
+require("anki/ui").loaded.then(function () {
+    var original = globalThis.loadNote;
+    if (typeof original !== "function" || original.colorCodingWatched) return;
+    var watched = function () {
+        var promise = original.apply(this, arguments);
+        globalThis.__colorCodingLoad = promise;
+        return promise;
+    };
+    watched.colorCodingWatched = true;
+    globalThis.loadNote = watched;
+});
+"""
+
+
+def watch_note_loads(editor):
+    if hasattr(editor, "note"):  # the legacy editor loads a note synchronously: its hook fires when the note is there
+        return
+    editor.web.eval(_WATCH_LOADS_JS)
+
+
+def _after_note_load_js(editor, statement):
+    """`statement` as JS that runs once the new editor's page has finished loading the note, and only if the page still
+    shows the note `editor` was told about. When another note replaced it meanwhile, this hook's deck scope check was for
+    the wrong note: that note's own hook decides (and colours it). Nothing runs if no load was seen (the page changed
+    under the watcher): a late colouring must never hit stale fields, and the C button still works."""
+    nid = _editor_note_id(editor)
+    still_shown = f"getNoteInfo().id === {json.dumps(str(nid))}" if nid else "true"  # a new note has no id to compare
+    return ("(function () { var load = globalThis.__colorCodingLoad; if (!load) return;"
+            f" load.then(function () {{ if ({still_shown}) {{ {statement}; }} }}, function () {{}}); }})()")
+
+
+def _run_colorizer(editor, init_call, after_load=False):
     webview = editor.web
     js_path = os.path.join(addon_folder, "changer_static.js")
     with open(js_path, "r", encoding="utf-8") as js_file:
@@ -1770,8 +1810,9 @@ def _run_colorizer(editor, init_call):
     webview.eval(js)
     config = read_config()
     _ensure_import_for_editor(editor)
-    webview.eval(f"{init_call}({json.dumps(_resolve_colored_entries(config))}, "
-                 f"{json.dumps(colorize.build_css(config['groups']))})")
+    call = (f"{init_call}({json.dumps(_resolve_colored_entries(config))}, "
+            f"{json.dumps(colorize.build_css(config['groups']))})")
+    webview.eval(_after_note_load_js(editor, call) if after_load else call)
 
 
 def performConversion(editor):
@@ -1806,7 +1847,8 @@ def colorize_all_fields(editor):
     scope = settings.get("autoColorDecks", [])
     if scope and not colorize.deck_in_scope(_editor_deck_name(editor), scope):
         return
-    _run_colorizer(editor, "initializeAllFields")
+    # The legacy editor's hook fires with the note on screen; the new editor's fires before (see `_WATCH_LOADS_JS`).
+    _run_colorizer(editor, "initializeAllFields", after_load=not hasattr(editor, "note"))
 
 
 # JS that returns the currently selected text, reaching into the editor
@@ -1981,6 +2023,7 @@ def add_to_editors(editor)->None:
 gui_hooks.editor_did_init_buttons.append(setupButtons)
 #gui_hooks.editor_did_init.append(setupLiveChanger)
 gui_hooks.editor_did_init.append(add_to_editors)
+gui_hooks.editor_did_init.append(watch_note_loads)
 gui_hooks.editor_will_show_context_menu.append(on_editor_context_menu)
 gui_hooks.editor_did_load_note.append(colorize_all_fields)
 gui_hooks.profile_did_open.append(_on_profile_open)

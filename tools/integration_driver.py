@@ -507,9 +507,9 @@ def scenario():
           cc._editor_deck_name(stub))
 
     # --- the new editor (Anki opens it with Shift on Edit): it has no `.note`, so the add-on finds the note by id -----
-    # Auto-colouring on load is NOT checked: Anki fires editor_did_load_note before the page has rendered the new note,
-    # so the colouring lands on the previous note's fields (TODO.md). What is checked is that the hook's function, the C
-    # button and the deck scope work on NewEditor, once the note is on screen.
+    # What is checked is the hook's function (colorize_all_fields), the C button and the deck scope on NewEditor, called
+    # once the note is on screen, and then the hook itself: the colouring on load of a window's first note and of a note
+    # that replaces another (Anki fires the hook before the page shows it, so the add-on waits for the page's load).
     kit.step("new editor")
     cloze_type, reversed_type = col.models.by_name("Cloze"), col.models.by_name("Basic (and reversed card)")
     imports = lambda model: colorize.has_import(col.models.get(model["id"])["css"])  # noqa: E731
@@ -521,8 +521,8 @@ def scenario():
         col.add_note(note, other)
         ne_notes.append(note.id)
     coloured_js = "(function(){var o=%s;return o[0].indexOf('ColorCoding')>=0?o:null;})()" % FIELDS_JS
-    shows = lambda marker: ("(function(){var o=%s;return o.length>0&&o[0].indexOf(%s)>=0;})()"  # noqa: E731
-                            % (FIELDS_JS, json.dumps(marker)))
+    shows = lambda marker: ("(function(){var o=%s;return o.length>0&&o[0].replace(/<[^>]*>/g,'').indexOf(%s)>=0;})()"  # noqa: E731
+                            % (FIELDS_JS, json.dumps(marker)))  # the text, whether or not it is coloured yet
 
     def raised_by(call, *args):
         try:
@@ -531,11 +531,12 @@ def scenario():
             return repr(error)
         return None
 
-    def open_new_browser(nid, marker):
-        """A Browser with NewEditor (Shift down) opened on the note. A search inside an open one is not used: when it
-        leaves row 0 selected Anki raises no selection change, and the editor keeps the previous note."""
+    def open_new_browser(nid, marker, search=None):
+        """A Browser with NewEditor (Shift down) opened on the note (listing the rows `search` finds, the note's own by
+        default). A search inside an open one is not used: when it leaves row 0 selected Anki raises no selection
+        change, and the editor keeps the previous note."""
         with kit.new_editor():
-            window = dialogs.open("Browser", mw, card=col.get_note(nid).cards()[0], search=(f"nid:{nid}",))
+            window = dialogs.open("Browser", mw, card=col.get_note(nid).cards()[0], search=(search or f"nid:{nid}",))
         editor_class = type(window.editor).__name__
         check("new editor: the Browser opened with NewEditor (Shift down)", editor_class == "NewEditor", editor_class)
         yield kit.wait(lambda: kit.exposed(window), "the Browser to appear on screen")
@@ -543,36 +544,89 @@ def scenario():
         yield kit.js_until(window.editor.web, shows(marker), "the new editor to show the note", 20000)
         return window
 
-    # The Browser, the deck scope on a note that exists.
-    cc.write_settings({"autoColorAllFields": True, "autoColorDecks": ["Other"]})
-    browser = yield from open_new_browser(ne_notes[0], "{{c1::async}}")
+    # The Browser, a note that exists: its deck is found from its id. It opens with a scope that leaves it alone, so it
+    # starts uncoloured, and the scope is widened for the call.
+    cc.write_settings({"autoColorAllFields": True, "autoColorDecks": ["Demo"]})
+    browser = yield from open_new_browser(ne_notes[0], "Paris and {{c1::async}}")
     web = browser.editor.web
     check("new editor: the note's deck is found from its id", cc._editor_deck_name(browser.editor) == "Other",
           cc._editor_deck_name(browser.editor))
     problem = raised_by(cc.colorize_all_fields, browser.editor)
     check("new editor: colorize_all_fields does not raise (it said: 'NewEditor' object has no attribute 'note')",
           problem is None, problem)
-    shown = kit.js_until(web, coloured_js, "the new editor to colour a note whose deck is in the scope")
-    yield shown
-    check("new editor: colorize_all_fields colours a note whose deck is in the scope", "ColorCoding" in shown.value[0], shown.value)
-    check("new editor: the note type got the @import", imports(cloze_type))
-
-    browser.close()
-    yield kit.wait(lambda: gone(browser), "the Browser to close")
-    cc.write_settings({"autoColorAllFields": True, "autoColorDecks": ["Demo"]})
-    browser = yield from open_new_browser(ne_notes[1], "{{c1::Paris}}")
-    web = browser.editor.web
-    problem = raised_by(cc.colorize_all_fields, browser.editor)
-    check("new editor: colorize_all_fields does not raise with a scope that excludes the deck", problem is None, problem)
     yield 1500  # give the colouring (which should not happen here) time to happen
     fields = kit.js_value(web, FIELDS_JS, "the new editor's field HTML")
     yield fields
     check("new editor: a note whose deck is outside the scope is not coloured", "ColorCoding" not in fields.value[0], fields.value)
+    cc.write_settings({"autoColorAllFields": True, "autoColorDecks": ["Other"]})
+    problem = raised_by(cc.colorize_all_fields, browser.editor)
+    check("new editor: colorize_all_fields does not raise with a scope that includes the deck", problem is None, problem)
+    shown = kit.js_until(web, coloured_js, "the new editor to colour a note whose deck is in the scope")
+    yield shown
+    check("new editor: colorize_all_fields colours a note whose deck is in the scope", "ColorCoding" in shown.value[0], shown.value)
+    check("new editor: the note type got the @import", imports(cloze_type))
+    browser.close()
+    yield kit.wait(lambda: gone(browser), "the Browser to close")
+
+    # The C button works whatever the scope.
+    cc.write_settings({"autoColorAllFields": True, "autoColorDecks": ["Demo"]})
+    browser = yield from open_new_browser(ne_notes[1], "Ada Lovelace in {{c1::Paris}}")
+    web = browser.editor.web
     problem = raised_by(cc.performConversion, browser.editor)
     check("new editor: the C button does not raise", problem is None, problem)
     shown = kit.js_until(web, coloured_js, "the C button to colour the note in the new editor")
     yield shown
-    check("new editor: the C button colours whatever the scope", "ColorCoding" in shown.value[0], shown.value)
+    check("new editor: the C button colours a note outside the scope", "ColorCoding" in shown.value[0], shown.value)
+    browser.close()
+    yield kit.wait(lambda: gone(browser), "the Browser to close")
+
+    # Colouring on load, in a window that already shows another note. Anki fires editor_did_load_note before the page has
+    # swapped the fields, so the add-on used to colour the previous note's fields and leave the new one plain. Fresh notes:
+    # the ones above were coloured (and maybe saved) already. "sentinelone/two" are in no group: they tell the notes apart.
+    cc.write_settings({"autoColorAllFields": True, "autoColorDecks": ["Other"]})
+    swap_ids = []
+    # (The Browser lists them by sort field and opens on row 0, so the first note sorts first.)
+    for text in ("Ada Lovelace sentinelone {{c1::await}}", "Paris sentineltwo {{c1::async}}"):
+        note = col.new_note(cloze_type)
+        note["Text"] = text
+        col.add_note(note, other)
+        swap_ids.append(note.id)
+    first_id, second_id = swap_ids
+    coloured_with = lambda marker: ("(function(){var o=%s;return o.length>0&&o[0].replace(/<[^>]*>/g,'').indexOf(%s)>=0"  # noqa: E731
+                                    "&&o[0].indexOf('ColorCoding')>=0?o:null;})()" % (FIELDS_JS, json.dumps(marker)))
+    saved_text = lambda nid: col.get_note(nid)["Text"]  # noqa: E731
+
+    browser = yield from open_new_browser(first_id, "sentinelone", search=f"nid:{first_id},{second_id}")
+    web = browser.editor.web
+    shown = kit.js_until(web, coloured_with("sentinelone"), "the first note to be coloured on load in a new window")
+    yield shown
+    check("new editor: a window's first note is coloured on load", "ColorCoding" in shown.value[0], shown.value)
+    browser.table.select_single_card(col.get_note(second_id).cards()[0].id)  # what a click on the second row does
+    yield kit.wait(lambda: browser.editor.nid == second_id, "the window to move to the second note")
+    shown = kit.js_until(web, coloured_with("sentineltwo"), "the second note, which replaced the first, to be coloured on load", 20000)
+    yield shown
+    check("new editor: a note that replaces another in the window is coloured on load", "ColorCoding" in shown.value[0],
+          shown.value)
+    check("new editor: ... and shows nothing of the note it replaced", "sentinelone" not in shown.value[0], shown.value)
+    # A hook told about the first note can reach the page after the second one replaced it (its deck may be out of the
+    # scope, which only the second's own hook checks): what it asks for must not run. The same ask for the second runs.
+    for told_nid in (first_id, second_id):
+        web.eval(cc._after_note_load_js(types.SimpleNamespace(nid=told_nid),
+                                        f"globalThis.__ran = (globalThis.__ran || []).concat(['{told_nid}'])"))
+    yield kit.js_until(web, "globalThis.__ran && globalThis.__ran.length > 0 ? globalThis.__ran : null",
+                       "the colouring asked for the note on screen to run")
+    yield 300  # a colouring asked for the other note would have run by now too
+    ran = kit.js_value(web, "globalThis.__ran", "what the colourings that waited for the load did")
+    yield ran
+    check("new editor: a colouring asked for a note that is no longer shown does not run", ran.value == [str(second_id)], ran.value)
+    saved = []
+    browser.editor.call_after_note_saved(lambda: saved.append(True))
+    yield kit.wait(lambda: saved, "the new editor to hand over the second note")
+    yield 800  # the page saves a field 600 ms after it changes
+    check("new editor: the second note kept its own text",
+          "sentineltwo" in saved_text(second_id) and "sentinelone" not in saved_text(second_id), saved_text(second_id))
+    check("new editor: the first note kept its own text",
+          "sentinelone" in saved_text(first_id) and "sentineltwo" not in saved_text(first_id), saved_text(first_id))
     browser.close()
     yield kit.wait(lambda: gone(browser), "the Browser to close")
 
@@ -603,10 +657,18 @@ def scenario():
     yield kit.wait(lambda: kit.exposed(add_window), "the new Add window to appear on screen")
     check("new editor: the Add window has NewEditor", type(add_window.editor).__name__ == "NewEditor",
           type(add_window.editor).__name__)
+    # Python only tells this window a note type and a deck (the page keeps the note, so the fields' text in `new_note`
+    # never reaches it, and the page stays blank until it gets a note); the text is typed into the first field.
     new_note = col.new_note(reversed_type)
-    new_note["Front"] = "Paris and async"
     add_window.set_note(new_note, other)
-    yield kit.js_until(add_window.editor.web, shows("Paris and async"), "the new Add window to show the note", 20000)
+    yield kit.js_until(add_window.editor.web, FIELDS_READY_JS, "the new Add window's fields to render", 20000)
+    typed = kit.js_value(add_window.editor.web,
+                         "(function(){var done=false;document.querySelectorAll('*').forEach(function(e){"
+                         "if(!done&&e.shadowRoot){var ed=e.shadowRoot.querySelector('anki-editable');"
+                         "if(ed){ed.innerHTML='Paris and async';done=true;}}});return done;})()", "the text to be typed")
+    yield typed
+    check("new editor: text typed into the Add window's first field", typed.value is True, typed.value)
+    yield kit.js_until(add_window.editor.web, shows("Paris and async"), "the new Add window to show the text", 20000)
     check("new editor: the Add window's deck is not known to Python, so a deck scope skips it",
           cc._editor_deck_name(add_window.editor) is None, cc._editor_deck_name(add_window.editor))
     problem = raised_by(cc.colorize_all_fields, add_window.editor)

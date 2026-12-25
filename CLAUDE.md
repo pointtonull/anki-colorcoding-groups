@@ -88,10 +88,20 @@ Harness rules learnt the hard way — keep them:
   *takes input* under a modal one, click the QWindow (`QTest.mouseClick(w.windowHandle(), button, mods, pos)`): the
   `QTest.mouseClick(widget)` overload delivers straight to the widget and passes even when Qt would discard the click.
 - Anki's media server lets a webview cache a stylesheet for 10 s; tests that re-render after a colour change wait it out.
-- Open a Browser or Edit Current window inside `kit.legacy_editor()`. Anki gives them `NewEditor` (no `.note`, which the
-  add-on does not support yet) when Shift is down at that moment, which is whoever is at the keyboard, so a run failed at
-  random with `'NewEditor' object has no attribute 'note'`. The integration driver's `open_browser()` does it and checks
-  the class.
+- Open a Browser or Edit Current window inside `kit.legacy_editor()`. Anki gives them `NewEditor` (no `.note`) when
+  Shift is down at that moment, which is whoever is at the keyboard, so a run once failed at random with
+  `'NewEditor' object has no attribute 'note'`. The integration driver's `open_browser()` pins the legacy editor and
+  checks the class, because most steps read `editor.note`. The add-on itself handles `NewEditor` (the C button, the
+  deck scope, the `@import`: it finds the note by `editor.nid`, or asks the page through `get_note_info` in the Add
+  window), and the "new editor" step covers it with `kit.new_editor()` (Shift down) in the Browser, Edit Current and
+  `NewAddCards`; so does colouring on load: `NewEditor` fires `editor_did_load_note` before the page has put the note on
+  screen, so `watch_note_loads` (from `editor_did_init`) wraps the page's `loadNote` to keep its promise and
+  `colorize_all_fields` waits for it (`_after_note_load_js`, with a guard that the page still shows the hook's note; the
+  step opens a Browser on two fresh notes and moves it from one to the other). Not covered: a reload of the same note
+  (`reloadNote` after an edit elsewhere) and the new Add window's loads: the hook never fires for them (no id yet). Open a Browser
+  on a note with `dialogs.open("Browser", mw, card=..., search=(...,))`: a `search_for` inside an open one can leave the
+  editor on the previous note. The new Add window keeps the note in its page, so `set_note` gives it only a note type
+  and a deck: type the text into a field with JS.
 - After touching `tools/`, run `python3 tools/check_harness.py` (~2 min).
 - `COLORCODING_CHECK_TLS=1 python3 tools/check_in_anki.py` adds one opt-in check that needs the internet: Anki's own
   Python reaches `api.openai.com` over https and gets 401 (no key). Run it when touching `embeddings.py`'s TLS code.
